@@ -10,35 +10,31 @@
 ### Distributed Two-Node Architecture
 The system supports a split deployment across two physical nodes:
 
-* **Router Node (Raspberry Pi 5, 8GB):** Always-on network entry point. Runs `router.py`, Open WebUI, SearXNG, and the local triage model (`qwen2.5:1.5b` via Ollama on CPU). Handles simple queries locally and forwards complex tasks to the Desktop.
-* **Desktop Node (RTX 4090, 24GB VRAM):** GPU powerhouse. Runs `orchestrator.py`, the Expert model (35B), ComfyUI, and the cline-builder pipeline. Can be asleep — the Pi wakes it via Wake-on-LAN when heavy tasks arrive.
-* **Communication:** The Pi adds an `X-Forwarded-By-Router: true` header when proxying requests to the Desktop. The Desktop detects this header and skips its own triage, routing directly to the Expert model.
+* **Router Node (Raspberry Pi 5, 8GB):** Always-on network entry point. Runs `router.py`, Open WebUI, SearXNG, and the local triage model (`qwen2.5:1.5b` via Ollama on CPU). Handles simple queries locally, syncs the Desktop's model dropdown list (persisted to `.desktop_models_cache.json` when the Desktop is asleep), and forwards complex or explicitly selected Desktop models.
+* **Desktop Node (RTX 4090, 24GB VRAM, or Headless Linux GPU Server):** GPU powerhouse. Runs `orchestrator.py`, managed `llama-server` / Ollama experts (35B MoE), ComfyUI, and the `cline-builder` pipeline. Can be asleep — the Pi wakes it via a serialized Wake-on-LAN lock (`_wake_lock`) + parameterized SSH (`create_subprocess_exec`) when heavy tasks arrive.
+* **Communication:** The Pi adds an `X-Forwarded-By-Router: true` header when proxying requests to the Desktop. The Desktop detects this header and skips its own triage, routing directly to the requested or default Expert model.
 * **Standalone Mode:** The Desktop's `orchestrator.py` works independently without the Pi. The header check is simply ignored when not present.
 
 ---
 
 ## 2. Hardware Guardrails & VRAM Budget
-The system operates on a strict hardware limit. All agentic routing and tool execution must respect the following constraints:
+The system operates on strict VRAM coordination so heavy workloads never collide:
 
-* **GPU:** 1x NVIDIA RTX 4090 (24GB VRAM). 
-* **OS:** Windows 11 Host running WSL2 (Ubuntu).
-* **VRAM Baseline Allocation:**
-  * Windows OS / Display / System: ~2.5GB 
-  * Resident Orchestrator (Ollama - `qwen2.5:1.5b`): ~1.2GB
-  * **Available Expert VRAM:** ~20GB
-* **Expert Model Budget (RTX 4090 Optimized):**
-  * **Model Weights (Q3_K_XL 35B-A3B):** ~15.7GB
-  * **KV Cache (256k Context @ Q8_0):** ~5.4GB (utilizing GQA and KV Quantization)
-  * **Total:** ~21.1GB (Fits comfortably in 24GB VRAM)
-* **Rule:** The Resident Orchestrator stays pinned. The Expert LLM and Visual/Image models **cannot** exist in VRAM simultaneously and must be hard-swapped via the GPU Mutex.
+* **Reference GPU:** 1x NVIDIA RTX 4090 (24GB VRAM) — on Windows/WSL2 (~2.1–2.5GB display overhead) or headless Linux (full 24GB available).
+* **Default Expert Budget (Qwen 4 35B-A3B `UD-IQ4_XS` via `llama.cpp`):**
+  * **Weights (GPU) + CPU-offloaded per-layer embeddings (`-ot per_layer_token_embd=CPU`):** ~19.1GB on GPU
+  * **KV Cache (`102400` ctx @ `q8_0` + Flash Attention):** ~1.2GB
+  * **Total:** ~20.4GB VRAM (fits comfortably in 24GB under Windows/WSL2, and scales to larger context windows on headless Linux servers)
+  * **Vision Preset:** Adds `mmproj-BF16.gguf` on CPU (`--no-mmproj-offload`) to avoid VRAM spill.
+* **Rule:** The Expert LLM and ComfyUI image generation models **cannot** occupy VRAM simultaneously and are hard-swapped via the GPU Mutex + automatic LLM unloading.
 
 ---
 
 ## 3. Architecture Decision Records (ADRs)
 
 ### ADR 001: Time-Slicing VRAM over Static Loading
-* **Context:** We lack the VRAM to keep both the primary reasoning LLM and the image generation model in memory.
-* **Decision:** We will aggressively time-slice VRAM. Ollama will be configured with `OLLAMA_KEEP_ALIVE=0` (or `1m`), forcing immediate model unloading after inference. ComfyUI will run with `--lowvram` to offload weights immediately to system RAM after generating an image.
+* **Context:** A single 24GB GPU cannot hold both a 35B reasoning LLM and Flux.2 image generation weights simultaneously.
+* **Decision:** We aggressively time-slice VRAM. Ollama uses `OLLAMA_KEEP_ALIVE=0`, `llama-server` is stopped automatically whenever switching to an Ollama/LM Studio model or when an image generation tool call triggers (`unload_all_llms_for_comfyui`), and ComfyUI runs with default dynamic VRAM management plus periodic `/free` sweeps.
 
 ### ADR 002: GPU Mutex via Intelligent Proxy (The "Orchestrator")
 * **Context:** Independent services (Ollama, ComfyUI) cannot coordinate VRAM usage natively, and reloading large models causes lag.
@@ -57,8 +53,16 @@ The system operates on a strict hardware limit. All agentic routing and tool exe
     *   It provides internal APIs (`/internal/model/load`) to allow Dockerized pipelines to trigger host-level model swaps.
 
 ### ADR 006: Extended Memory via KV Quantization
-*   **Context:** Standard 16-bit KV caches consume ~10GB+ at 128k context, leading to OOM on 24GB cards when combined with 35B models.
-*   **Decision:** We enforce **Q8_0 KV Cache Quantization** and **Flash Attention** across all expert roles. This halves the memory footprint of the context window, allowing for 256k tokens to fit in the same space previously required for 128k.
+*   **Context:** Standard 16-bit KV caches consume significantly more VRAM at long context lengths, risking OOM or shared-memory thrashing on 24GB cards.
+*   **Decision:** We enforce **`q8_0` KV Cache Quantization** and **Flash Attention** across `llama.cpp` expert presets, keeping 100k+ contexts fast and memory-efficient.
+
+### ADR 007: Dynamic Model Registry (`models.json`) & Native Dropdown Switching
+*   **Context:** Switching between text, vision, and alternate Ollama/GGUF models previously required editing `orchestrator.py` and restarting the server.
+*   **Decision:** `orchestrator.py` hot-reloads `models.json` and merges it with live Ollama tags on `/api/tags`, `/v1/models`, and `/api/show`. Selecting any model in Open WebUI's dropdown routes directly to that backend and swaps VRAM cleanly; on 2-device deployments, `router.py` mirrors this list and caches it to disk for offline wake-ups.
+
+### ADR 008: KV-Cache-Preserving Context Compaction (`context_compactor.py`)
+*   **Context:** Hard-truncating oldest messages destroys `llama.cpp`'s KV cache prefix (forcing expensive full re-prefills) and causes context overflow errors during multi-step tool loops.
+*   **Decision:** `context_compactor.py` performs rolling summarization on older turns (and sub-turn tool loops when needed) while keeping the compacted prefix stable across subsequent turns so KV cache reuse stays high.
 
 ### ADR 004: ComfyUI-to-OpenAI Bridge (Prompt-to-Graph)
 *   **Context:** Open WebUI expects DALL-E (OpenAI) schema, while ComfyUI requires a workflow graph JSON.
@@ -71,10 +75,9 @@ The system operates on a strict hardware limit. All agentic routing and tool exe
 ## 4. Core Component Definitions
 
 ### A. LLM Engines: The Universal Trio
-* **Ollama (Native):** Daily driver for resident routing and general chat.
-* **llama.cpp (Managed):** Power-user engine for HuggingFace models and extreme context coding (128k+).
+* **llama.cpp (Managed, Default Expert):** Spawns `llama-server` on demand for `unsloth/Qwen4-35B-A3B-GGUF` (`UD-IQ4_XS` text & Vision presets) and any GGUF/HuggingFace model defined in `models.json`.
+* **Ollama (Native):** Resident router (`qwen2.5:1.5b`) and auto-discovered local models.
 * **LM Studio (External):** Integration via `lms` CLI for easy model discovery and experimentation.
-* **Expert Model:** `unsloth/Qwen3.6-35B-A3B` (MoE architecture optimized for coding and long context).
 
 ### B. The Orchestrator & Frontend: Open WebUI
 * **Role:** Unified UI, RAG document processing, voice transcription (Whisper), embedding generation, and agentic tool routing.
@@ -102,13 +105,14 @@ The system operates on a strict hardware limit. All agentic routing and tool exe
 ## 5. Data Flow & VRAM Orchestration Logic
 This flow illustrates the VRAM safety logic when the LLM triggers a heavy tool (Image Generation).
 
-1. **Model Loading:** The Expert model or ComfyUI loads into the remaining ~20GB VRAM.
-2. **Selective Interception:** Automatically silences automated image descriptions and expansion pings to prevent VRAM signal "leakage" to the Expert model.
-3. **Auto-Unload:** Once finished, the expert model drops (`KEEP_ALIVE=0`). 
-4. **Release:** Orchestrator releases the lock. The system returns to the Resident Orchestrator baseline.
-5. **Periodic Sweep**: A background task sweeps idle ComfyUI RAM/VRAM every 5 minutes.
-6. **Project Extraction (`!move`)**: The `mover.py` module parses conversation history to reconstruct file systems. It uses regex-based extraction to separate code from commands and sanitizes paths (clears `..`) to ensure they stay within the guest-workspace boundary.
-7. **Dynamic Settings Fallback**: The Orchestrator applies specialized `temperature` and `presence_penalty` values only to the default `qwen3.8:27b` (or `qwen3.8opt:latest`) model. For any third-party expert model, it reverts to standard defaults to ensure stability.
+1. **Model Loading:** The requested Expert/Vision model or ComfyUI loads into GPU VRAM under `gpu_lock`.
+2. **Selective Interception:** Silences automated Open WebUI background pings (title/suggestion/expansion/image-description) while allowing legitimate non-streaming API calls and multimodal image uploads through intact.
+3. **Auto-Unload for ComfyUI:** When an image tool call is emitted in the stream, `unload_all_llms_for_comfyui()` immediately stops `llama-server` and unloads Ollama models so ComfyUI has clean VRAM.
+4. **Release & Periodic Sweep:** Orchestrator releases `gpu_lock` after streaming completes; a background loop sweeps idle ComfyUI RAM/VRAM every 5 minutes.
+5. **Security Guardrails:**
+   * `orchestrator.py` and `mover.py` enforce `os.path.realpath` + `commonpath` symlink confinement inside `conversations/` workspaces.
+   * `!clone` validates git URLs and uses `--` option terminators; `router.py` uses parameterized `create_subprocess_exec` with `shlex.quote` and `StrictHostKeyChecking=accept-new`.
+   * `cline-builder` web-fetching tools validate DNS resolution and redirect hops to block SSRF against loopback, private LAN, and metadata addresses.
 
 ---
 
@@ -117,9 +121,12 @@ This flow illustrates the VRAM safety logic when the LLM triggers a heavy tool (
 | Component | Internal Network DNS | Host Exposed Port | Protocol |
 | :--- | :--- | :--- | :--- |
 | **Open WebUI** | `open-webui:8080` | `3000` | HTTP |
-| **Ollama** | `ollama:11434` | `None` (Internal only) | REST/HTTP |
+| **Orchestrator Proxy** | `host.docker.internal:8000` | `8000` | REST/SSE/NDJSON |
+| **Pi Router Proxy** *(2-device)* | `host.docker.internal:8001` | `8001` | REST/SSE/NDJSON |
+| **llama-server** *(managed)* | `host.docker.internal:8080` | `8080` | OpenAI HTTP/SSE |
+| **Ollama** | `host.docker.internal:11434` | `11434` | REST/HTTP |
 | **SearXNG** | `searxng:8080` | `None` (Internal only) | JSON/HTTP |
-| **ComfyUI** | `127.0.0.1:8188` (Host routed) | `8188` | REST/WS |
+| **ComfyUI** | `host.docker.internal:8188` | `8188` | REST/WS |
 
 *Note: ComfyUI is run outside the core Docker network for easier access to local model `.safetensors` directories, and is accessed via the host IP.*
 ---

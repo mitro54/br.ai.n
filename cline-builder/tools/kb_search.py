@@ -55,7 +55,7 @@ def search_kb(query: str, kb_dir: str = KB_DIR, max_results: int = 5) -> str:
         return f"No matching knowledge base documentation found for: '{query}'"
 
     output = [f"### 📖 Knowledge Base Search Results for: `{query}`\n"]
-    for i, (score, rel_path, content) in enumerate(scored[:max_results], 1):
+    for i, (_score, rel_path, content) in enumerate(scored[:max_results], 1):
         output.append(f"**{i}. {rel_path}**")
         # Extract first 500 characters or key paragraph
         preview = content.strip()[:800]

@@ -260,6 +260,23 @@ def extract_snippets(messages: list) -> tuple[dict[str, str], str | None]:
 
     return snippets, suggested_root
 
+def _extract_text(content) -> str:
+    """Safely extract plain text from str, None, or OpenAI multimodal content lists."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(parts)
+    return "" if content is None else str(content)
+
+
 def get_conversation_id(messages: list) -> str:
     """
     Generates a unique but stable ID for a conversation based on its first user message.
@@ -267,8 +284,11 @@ def get_conversation_id(messages: list) -> str:
     if not messages:
         return "empty"
 
-    first_user_msg = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
-    hash_obj = hashlib.md5(first_user_msg.encode('utf-8'))
+    first_user_msg = next(
+        (_extract_text(m.get("content")) for m in messages if m.get("role") == "user"),
+        "",
+    )
+    hash_obj = hashlib.md5(first_user_msg.encode("utf-8"), usedforsecurity=False)
     return hash_obj.hexdigest()[:12]
 
 def handle_move(messages: list) -> str:
@@ -312,7 +332,7 @@ def handle_move(messages: list) -> str:
             if not suggested_root:
                 for m in messages:
                     if m.get("role") == "user":
-                        content = m.get("content", "").strip()
+                        content = _extract_text(m.get("content")).strip()
                         if content:
                             simplified = re.sub(r'[^a-zA-Z0-9]', '_', content)[:20].strip('_')
                             if simplified:
@@ -340,10 +360,24 @@ def handle_move(messages: list) -> str:
         saved_count = 0
         skipped_count = 0
 
+        os.makedirs(target_dir, exist_ok=True)
+        real_target_dir = os.path.realpath(target_dir)
+
         for rel_path, content in snippets.items():
             try:
                 abs_path = os.path.join(target_dir, rel_path)
-                os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+                real_abs = os.path.realpath(abs_path)
+                if os.path.commonpath([real_target_dir, real_abs]) != real_target_dir:
+                    logger.warning(f"Blocked path escape attempt for `{rel_path}`")
+                    skipped_count += 1
+                    continue
+
+                parent_dir = os.path.dirname(abs_path)
+                os.makedirs(parent_dir, exist_ok=True)
+                if os.path.commonpath([real_target_dir, os.path.realpath(parent_dir)]) != real_target_dir:
+                    logger.warning(f"Blocked symlink parent escape for `{rel_path}`")
+                    skipped_count += 1
+                    continue
 
                 if os.path.exists(abs_path):
                     if is_cloned:
@@ -351,7 +385,7 @@ def handle_move(messages: list) -> str:
                         skipped_count += 1
                         continue
 
-                    with open(abs_path, "r", encoding="utf-8") as f:
+                    with open(abs_path, encoding="utf-8") as f:
                         if f.read() == content:
                             skipped_count += 1
                             continue
@@ -359,7 +393,7 @@ def handle_move(messages: list) -> str:
                 with open(abs_path, "w", encoding="utf-8") as f:
                     f.write(content)
                 saved_count += 1
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 logger.error(f"Failed to save {rel_path}: {e}")
                 skipped_count += 1
                 continue

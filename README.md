@@ -18,35 +18,37 @@ Bob the Builder, Bob Ross or even Uncle Bob, any way works. If you truly want to
     -   **Smart Conflict Management:** The extraction system only updates files that have actually changed, keeping the structure up to date.
     -   **Clean Metadata:** Organizes logs into `.cline_logs/` and technical context into `.cline_context/`, keeping your project root clutter-free.
     -   **Safe Path Sanitization:** Built-in safeguards prevent directory traversal (clears `..`) and automatically filters out shell/command blocks from project files.
+-   **Native Model Dropdown Switching (`models.json`):** Switch between `Bob` (auto-routing), `Qwen4-35B (llama.cpp)`, `Qwen4-35B Vision (llama.cpp)`, and any local Ollama model directly from Open WebUI's model selector — no restarts or script edits needed. Works seamlessly on both Desktop and Raspberry Pi (with offline caching when the Desktop is asleep).
 -   **Tiered Orchestration:** Uses a resident "Fast Orchestrator" (`qwen2.5:1.5b`) for instant intent detection and simple queries.
--   **Expert Reasoning:** Dynamically loads expert models (e.g. `qwen3.8:27b`) for complex coding and logic tasks.
--   **VRAM Guardrails:** Intelligent "Orchestrator" proxy with GPU Mutex locking to prevent simultaneous heavy model loading.
--   **Flexible Expert Tuning:** High-level models can use customized "Thinking Mode" parameters, while alternative expert models automatically fall back to their native default settings for maximum compatibility.
+-   **Expert Reasoning (Qwen 4 on `llama.cpp`):** Managed `llama-server` lifecycle running `unsloth/Qwen4-35B-A3B-GGUF` (`UD-IQ4_XS`) with `q8_0` KV cache, Flash Attention, and MTP speculative decoding — plus full support for Ollama and LM Studio experts.
+-   **KV-Cache-Preserving Context Compaction (`context_compactor.py`):** Rolling summarization compresses older turns while keeping the prefix stable so `llama.cpp` reuses its KV cache instead of re-prefilling from scratch, and compacts runaway tool-retry loops automatically.
+-   **VRAM Guardrails & Auto-Unload:** Intelligent GPU Mutex locking prevents simultaneous heavy model loads and automatically unloads active LLMs before ComfyUI image generation runs.
+-   **One-Command Bootstrap & Updater:** Fresh installs via `./setup_workspace.sh` (using `uv`) and full stack updates via `./update.sh` (supports `--desktop`, `--pi`, and `--check`).
 -   **LAN Accessible:** Bridged networking for access from phones, tablets, and other laptops.
 
 ## 🏗️ Architecture
 
 The system operates on an intelligent **GPU Mutex** principle managed by the **Orchestrator Proxy**:
 
-1.  **Triage:** Every query is analyzed by the resident 1.5B Router.
-2.  **Verified Lifecycle:** If Expert intent is detected, the Router is force-evicted, VRAM is swept, and the Expert is loaded with a 5-minute "warm session" timer.
-3.  **Selective Interception:** Automatically identifies and silences background "expansion" and "description" pings while preserving high-priority search results.
-4.  **Idle Sweeping:** A background loop sweeps ComfyUI RAM/VRAM every 5 minutes when no generation or chat is active.
-5.  **Thinking Modes:** Sampling parameters (temperature, penalties) are dynamically applied based on task type.
+1.  **Model Selection & Triage:** Selecting `Bob` runs the resident 1.5B Router to classify complexity; selecting a specific model in Open WebUI's dropdown routes directly to that preset.
+2.  **Verified Lifecycle:** If an Expert or Vision preset is needed, conflicting models are cleanly stopped/unloaded, VRAM is swept, and the target model is loaded with a warm session timer.
+3.  **Selective Interception:** Automatically silences Open WebUI background "expansion", title, and image-description pings while preserving legitimate non-streaming API calls and web search results.
+4.  **ComfyUI Auto-Unload & Idle Sweeping:** Active LLMs are automatically unloaded when an image generation tool call triggers, and a background loop sweeps idle ComfyUI RAM/VRAM every 5 minutes.
+5.  **Context Compaction:** Long chats and multi-step tool loops are summarized in-place (`context_compactor.py`) while preserving KV cache prefixes.
 
 ---
 
-### 🚀 Universal Scale: The 256k Context Milestone
+### 🚀 Long-Context Scale on 24GB+ VRAM (`q8_0` KV Cache)
 
-For users with an **NVIDIA RTX 4090 (24GB VRAM)**, br.ai.n has been optimized to support massive context windows that allow for the ingestion of entire repositories.
+For **NVIDIA RTX 4090 (24GB VRAM)** and headless Linux servers, br.ai.n is tuned out of the box for fast, long-context reasoning with MoE models:
 
 #### How it works:
-1. **Model:** We utilize MoE architectures like `Qwen 3.6 35B A3B` (GGUF).
-2. **KV Quantization:** By forcing `--cache-type-k q8_0` and `--cache-type-v q8_0`, we halve the memory footprint of the conversation history.
-3. **Flash Attention:** Mandatory for stability and speed at scales above 64k.
-4. **Managed Slots:** The orchestrator forces `-np 1` to ensure all 24GB is dedicated to a single, deep reasoning process.
+1. **Default Model:** `unsloth/Qwen4-35B-A3B-GGUF` (`UD-IQ4_XS`) with per-layer token embeddings offloaded to CPU (`-ot per_layer_token_embd=CPU`) and MTP speculative decoding (`--spec-type draft-mtp`).
+2. **KV Quantization:** `--cache-type-k q8_0` and `--cache-type-v q8_0` halve the memory footprint of long conversation histories with negligible quality loss.
+3. **Flash Attention & Single Slot:** `--flash-attn on` and `-np 1` dedicate the GPU to a single high-throughput reasoning slot.
+4. **Vision Preset:** `Qwen4-35B Vision (llama.cpp)` loads the `mmproj-BF16.gguf` projector on CPU (`--no-mmproj-offload`) so multimodal requests stay inside 24GB VRAM without spilling to shared system memory.
 
-**Result:** You can fit a **fully offloaded 35B model** with a **256,144 token context window** in ~21.1GB of VRAM, leaving room for the resident router and OS overhead.
+**Result:** On a 24GB RTX 4090 under Windows/WSL2, `Qwen4-35B` runs a **100k (`102400`) context window** cleanly in ~20.4GB VRAM (and scales even further on headless Linux servers without Windows display VRAM overhead).
 
 ---
 
@@ -81,10 +83,15 @@ A high-level overview of the **br.ai.n** workspace and its core components:
 
 ```text
 .
-├── orchestrator.py          # 🧠 Central FastAPI Proxy (VRAM Manager & Router)
-├── mover.py                 # 📂 Project Extractor (Parses chat to files)
-├── setup_workspace.sh       # 🚀 Automated Installer (Standalone/Desktop)
+├── orchestrator.py          # 🧠 Central FastAPI Proxy (VRAM Manager, Model Registry & Stream Proxy)
+├── router.py                # 🍓 Raspberry Pi Triage Proxy (WoL, Dropdown Sync & Offline Cache)
+├── models.json              # 🎛️ Open WebUI Model Dropdown Presets (llama.cpp, Ollama, LM Studio)
+├── context_compactor.py     # 🗜️ KV-Cache-Preserving Rolling Context Summarizer
+├── mover.py                 # 📂 Project Extractor (Parses chat to files safely)
+├── pyproject.toml / uv.lock # 📦 uv-managed Python dependencies & Ruff lint config
+├── setup_workspace.sh       # 🚀 Full Automated Installer (uv, llama.cpp, Qwen 4, ComfyUI, Docker)
 ├── setup_pi.sh              # 🍓 Automated Installer for Raspberry Pi
+├── update.sh                # 🔄 Unified Updater (--desktop, --pi, --check)
 ├── start_standalone.sh      # 🚥 Launch Script (1-Device: Full Stack)
 ├── start_desktop.sh         # 🚥 Launch Script (2-Device: Desktop Worker Node)
 ├── start_router.sh          # 🚥 Launch Script (2-Device: Pi Router Node)
@@ -92,12 +99,14 @@ A high-level overview of the **br.ai.n** workspace and its core components:
 ├── docker-compose.pi.yml    # 🐳 Lightweight Container Stack (2-Device Pi)
 ├── cline-builder/           # 🔨 Autonomous Build Pipeline (The "Factory")
 │   ├── distill.py           #   - 4-Pass Thinking Engine (Architect -> Engineer -> etc.)
+│   ├── mcp_server.py        #   - Stdio MCP Server (SearXNG, SSRF-safe Web Fetch, KB Search)
 │   ├── agent_config.json    #   - Factory Configuration (Models, Prompts, Limits)
 │   ├── prompts/             #   - Markdown Prompts (Architect, Engineer, Test, Safety, Cline)
 │   ├── Dockerfile           #   - Pipeline Environment
 │   └── entrypoint.sh        #   - Autonomous Build Execution Flow
 ├── searxng/                 # 🔍 Search Engine Configuration
 ├── conversations/           # 🏗️ Workspace Root (Autonomous projects live here)
+├── test_*.py                # ✅ Automated Unit & Security Test Suites
 ├── ARCHITECTURE.md          # 📜 Deep Technical documentation
 ├── SETUP.md                 # 🛠️ Manual step-by-step setup guide
 └── README.md                # 📖 Main entry point & Quick Start
@@ -105,11 +114,14 @@ A high-level overview of the **br.ai.n** workspace and its core components:
 
 ### 🧩 Core Component Breakdown
 
--   **Orchestrator Proxy (`orchestrator.py`):** The heart of the system. It handles VRAM safety, model hot-swapping, and routes requests to either the Fast Router or the Expert Model.
--   **Project Mover (`mover.py`):** Automatically reconstructs file systems from chat history, sanitizing paths and organizing code into the `conversations/` directory.
--   **Cline Builder (`cline-builder/`):** A specialized Docker environment that runs the autonomous build pipeline. It uses a 4-pass "thinking" process to generate `.clinerules` before implementing code.
--   **ComfyUI:** Handles high-performance image generation (Flux.2) with automated memory management.
--   **Open WebUI & SearXNG:** Provides the unified chat interface and live web search capabilities.
+-   **Orchestrator Proxy (`orchestrator.py`):** Manages GPU mutex locking, `llama-server` / Ollama / LM Studio lifecycle, OpenAI↔Ollama streaming translation (`tool_calls`, reasoning blocks, token/s stats), and chat commands.
+-   **Model Registry (`models.json`):** Declares the presets exposed in Open WebUI's model dropdown alongside auto-discovered Ollama tags.
+-   **Context Compactor (`context_compactor.py`):** Summarizes old conversation turns and long tool-retry loops while preserving the KV-cache prefix.
+-   **Pi Router (`router.py`):** Lightweight edge proxy for Raspberry Pi with local triage, serialized Wake-on-LAN, and cached Desktop model list.
+-   **Project Mover (`mover.py`):** Reconstructs file systems from chat history with realpath symlink confinement and shell-block filtering.
+-   **Cline Builder (`cline-builder/`):** Dockerized autonomous build pipeline with 4-pass distillation and an SSRF-protected MCP tool server.
+-   **ComfyUI:** High-performance image generation (Flux.2) with automatic LLM unloading and idle VRAM sweeping.
+-   **Open WebUI & SearXNG:** Unified chat interface and private live web search.
 
 ---
 
@@ -205,80 +217,66 @@ llama-server --help
 
 ---
 
-### 🧠 Orchestrator Models (`orchestrator.py`)
+### 🎛️ Model Dropdown & Configuration (`models.json` & `orchestrator.py`)
 
-At the top of `orchestrator.py`, configure which model and provider to use for the **Expert** (complex tasks) and **Router** (triage):
+The easiest way to add or switch models is via **`models.json`** in the repo root. Every preset in `models.json` (plus `Bob` auto-routing and any locally pulled Ollama models) appears automatically in Open WebUI's model dropdown — hot-reloaded on save with no restart required:
 
-```python
-# --- STRICT MODEL CONFIG ---
-EXPERT_CONFIG = {
-    "model": "qwen3.8opt:latest",  # Model name (Ollama tag, LMS identifier, or HF repo)
-    "provider": "ollama",          # "ollama", "lmstudio", or "llamacpp"
-    "base_url": "http://localhost:11434",  # API endpoint
-}
-ROUTER_CONFIG = {
-    "model": "qwen2.5:1.5b",
-    "provider": "ollama",
-    "base_url": "http://localhost:11434",
-}
-```
-
-#### Example: Expert on llama.cpp with a HuggingFace model
-
-```python
-EXPERT_CONFIG = {
-    "model": "unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q3_K_XL",
-    "provider": "llamacpp",
-    "base_url": "http://localhost:8080",
-}
-```
-
-The orchestrator will automatically:
-1. Start `llama-server` with the `-hf` flag pointing to the HuggingFace repo
-2. Wait for the server to download and load the model (up to 2 minutes)
-3. Route all Expert requests to `http://localhost:8080/v1/chat/completions`
-4. Kill the process when switching to another model
-
-#### Example: Expert on LM Studio
-
-```python
-EXPERT_CONFIG = {
-    "model": "lmstudio-community/qwen2.5-32b-GGUF",
-    "provider": "lmstudio",
-    "base_url": "http://localhost:1234",
-}
-```
-
-The orchestrator will call `lms load <model>` before inference and `lms unload` when switching.
-
-#### llama.cpp Advanced Settings
-
-```python
-# Path to llama-server binary (if not in /usr/local/bin/)
-LLAMACPP_BINARY = "/usr/local/bin/llama-server"
-
-# Default GPU layer count (99 = offload all layers to GPU)
-LLAMACPP_DEFAULT_ARGS = ["-ngl", "99"]
-```
-
-You can also add per-model args in the config dict:
-
-```python
-EXPERT_CONFIG = {
-    "model": "unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q3_K_XL",
-    "provider": "llamacpp",
-    "base_url": "http://localhost:8080",
-    "args": ["-ngl", "99", "-fa"],  # Extra CLI flags
+```json
+{
+  "default_expert": "Qwen4-35B (llama.cpp)",
+  "models": [
+    {
+      "id": "Qwen4-35B (llama.cpp)",
+      "provider": "llamacpp",
+      "model": "~/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      "base_url": "http://localhost:8080",
+      "ctx_size": 102400,
+      "vision": false,
+      "args": [
+        "--cache-type-k", "q8_0",
+        "--cache-type-v", "q8_0",
+        "--flash-attn", "on",
+        "--no-mmproj",
+        "--load-mode", "mmap",
+        "--lazy-mode", "on",
+        "-ot", "per_layer_token_embd=CPU",
+        "--spec-type", "draft-mtp",
+        "--spec-draft-n-max", "2"
+      ]
+    },
+    {
+      "id": "Qwen4-35B Vision (llama.cpp)",
+      "provider": "llamacpp",
+      "model": "~/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      "base_url": "http://localhost:8080",
+      "ctx_size": 102400,
+      "vision": true,
+      "args": [
+        "--mmproj", "~/models/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf",
+        "--no-mmproj-offload",
+        "--cache-type-k", "q8_0",
+        "--cache-type-v", "q8_0",
+        "--flash-attn", "on"
+      ]
+    }
+  ]
 }
 ```
 
-#### Context Windows
+When you select a model in Open WebUI:
+1. Choosing **`Bob`** runs the fast resident router (`qwen2.5:1.5b`) and escalates complex prompts to `default_expert`.
+2. Choosing **`Qwen4-35B (llama.cpp)`** or **`Qwen4-35B Vision (llama.cpp)`** starts `llama-server` on demand with the preset's exact flags, swaps out any conflicting model, and streams thinking blocks, `tool_calls`, and token/s metrics natively.
+3. Choosing any **Ollama tag** (or an LM Studio entry in `models.json`) automatically stops `llama-server` first to free VRAM, then routes to that backend.
+
+#### Context Windows & Compaction (`orchestrator.py`)
 
 ```python
-EXPERT_CTX = 65536   # Context window for expert chat tasks (65k)
+EXPERT_CTX = 102400  # Default expert context window (overridable per preset in models.json)
 DISTILL_CTX = 65536  # Context for the distillation engine (65k)
 CLINE_CTX = 65536    # Context for the Cline agent (65k)
 ```
+
+Increase `ctx_size` in `models.json` freely on headless Linux servers or larger GPUs. When a conversation approaches the context watermark, `context_compactor.py` automatically summarizes older turns in-place while preserving the KV-cache prefix.
 
 ---
 
@@ -361,21 +359,16 @@ Control the depth of the build process and safety guardrails:
 
 ---
 
-### 🔀 Quick Reference: Switching Providers
-
-Here's a cheat sheet for common scenarios:
+### 🔀 Quick Reference: Switching Models & Providers
 
 | Scenario | Where to Edit | What to Change |
 |----------|---------------|----------------|
-| Change Expert model (same provider) | `orchestrator.py` | `EXPERT_CONFIG["model"]` |
-| Move Expert to llama.cpp | `orchestrator.py` | Set `provider: "llamacpp"`, update `base_url` |
-| Move Expert to LM Studio | `orchestrator.py` | Set `provider: "lmstudio"`, update `base_url` |
-| Change a build agent's model | `agent_config.json` | Update the agent's object entry |
-| Run build agent on llama.cpp | `agent_config.json` | Set `provider: "llamacpp"` + `base_url` |
-| Use a HuggingFace model directly | Any config | Set `model` to `org/repo:quantization` with `provider: "llamacpp"` |
-
-> [!NOTE]
-> **Hot-Swapping Experts:** You can change `EXPERT_CONFIG` at the top of `orchestrator.py` at any time. If you use a model other than the default (`qwen3.8:27b` or `qwen3.8opt:latest`), the system will automatically bypass custom sampling parameters (temperature, penalties) and use that model's native default settings.
+| Switch model on the fly | Open WebUI Dropdown | Pick `Bob`, `Qwen4-35B (llama.cpp)`, `Qwen4-35B Vision (llama.cpp)`, or any Ollama model |
+| Add a new `llama.cpp` / LM Studio preset | `models.json` | Add an entry under `"models"` (auto-reloads, no restart needed) |
+| Change default Expert for `Bob` | `models.json` | Update `"default_expert"` |
+| Change context window per model | `models.json` | Adjust `"ctx_size"` on that preset |
+| Change a build agent's model | `cline-builder/agent_config.json` | Update the agent's object entry |
+| Use a HuggingFace model directly | `models.json` or `agent_config.json` | Set `"model"` to `org/repo:quantization` with `"provider": "llamacpp"` |
 
 ---
 
@@ -415,14 +408,24 @@ The setup is automated. Ensure your NVIDIA drivers are up to date on Windows, th
 
 2.  **Run the Installer:**
     The `setup_workspace.sh` script automatically:
-    -   Installs required Python virtual environments.
-    -   Pulls the correct Ollama models (`qwen2.5:1.5b`, `qwen3.8:27b`). (make sure to change your desired models in the script)
-    -   Deploys the Docker stack (Open WebUI & SearXNG).
-    -   Sets up and launches ComfyUI and the Orchestrator proxy.
+    -   Installs `uv` and syncs the `.venv` Python environment from `pyproject.toml` / `uv.lock`.
+    -   Clones and compiles `llama.cpp` with CUDA support (`~/llama.cpp`).
+    -   Downloads the base **Qwen 4 35B-A3B (`UD-IQ4_XS` + `mmproj-BF16.gguf`)** model to `~/models/Qwen4-35B-A3B-GGUF`.
+    -   Pulls the resident Ollama router model (`qwen2.5:1.5b`).
+    -   Sets up ComfyUI (PyTorch CUDA + `ComfyUI-FreeMemory`) and deploys the Docker stack (Open WebUI & SearXNG).
 
     ```bash
     chmod +x setup_workspace.sh
     ./setup_workspace.sh
+    # Optional flags: --skip-model, --skip-llamacpp, --skip-comfy, --skip-docker, --with-qwen38
+    ```
+
+3.  **Keeping Everything Up to Date:**
+    Run `./update.sh` at any time to update git, `uv`/`.venv`, `llama.cpp`, ComfyUI & custom nodes, Docker images, check Ollama updates, and run Ruff + all unit tests:
+    ```bash
+    ./update.sh           # Auto-detects Desktop vs Raspberry Pi
+    ./update.sh --check   # Dry-run check only
+    ./update.sh --pi      # Force Raspberry Pi mode (skips llama.cpp & ComfyUI)
     ```
 
 ### 🐧 Native Linux
@@ -499,11 +502,13 @@ Swap models without touching the code using environment variables:
 | Variable | Description | Default |
 | :--- | :--- | :--- |
 | `ROUTER_MODEL` | The resident triage model | `qwen2.5:1.5b` |
-| `EXPERT_MODEL` | The heavy-lifting reasoning model | `qwen3.8opt:latest` |
+| `EXPERT_MODEL` | Fallback Expert model path/tag (when `models.json` is not used) | `~/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/...` |
+| `LLAMACPP_BINARY` | Path to the `llama-server` executable | `~/llama.cpp/build/bin/llama-server` (auto-detected) |
 | `OLLAMA_URL` | Your Ollama API endpoint | `http://localhost:11434` |
+| `MODELS_CONFIG_PATH` | Path to the model dropdown registry JSON | `./models.json` |
 
-> [!NOTE]
-> **Hot-Swapping Experts:** You can change `EXPERT_MODEL` at the top of `orchestrator.py` at any time. If you use a model other than the default (`qwen3.8:27b` or `qwen3.8opt:latest`), the system will automatically bypass custom sampling parameters (temperature, penalties) and use that model's native default settings.
+> [!TIP]
+> For day-to-day model switching, edit **`models.json`** and switch directly in Open WebUI's model dropdown — no restarts required.
 
 ---
 ## ⌨️ Full list of Manual Control Commands

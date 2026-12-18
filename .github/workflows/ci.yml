@@ -18,3 +18,4 @@ jobs:
         uv run python test_context_compactor.py
         uv run python test_model_registry.py
         uv run python test_router.py
+        uv run python test_security.py

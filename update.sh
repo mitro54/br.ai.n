@@ -279,6 +279,7 @@ elif command -v uv >/dev/null 2>&1 && [ -d ".venv" ]; then
     uv run python test_context_compactor.py >/dev/null
     uv run python test_model_registry.py >/dev/null
     [ -f "test_router.py" ] && uv run python test_router.py >/dev/null
+    [ -f "test_security.py" ] && uv run python test_security.py >/dev/null
     echo "   ✅ Ruff and all unit tests passed!"
 else
     echo "   ⚠️  Skipping tests (.venv or uv not available)."

@@ -541,7 +541,7 @@ def detect_project_toolchain(project_dir: str) -> str:
     detected = []
     seen_langs = set()
     for marker, info in markers.items():
-        for root, dirs, files in os.walk(project_dir):
+        for _root, dirs, files in os.walk(project_dir):
             dirs[:] = [d for d in dirs if d not in ["node_modules", ".git", "venv", ".venv", "__pycache__"]]
             if marker in files and info["lang"] not in seen_langs:
                 detected.append(info)

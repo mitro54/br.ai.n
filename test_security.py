@@ -1,0 +1,272 @@
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from starlette.requests import Request
+
+import mover
+import orchestrator
+import router
+
+# Add cline-builder/tools to path so we can test fetch_page directly
+_TOOLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cline-builder")
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+from tools import fetch_page
+
+
+def _make_request(path: str, body: dict) -> Request:
+    raw = json.dumps(body).encode()
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": raw, "more_body": False}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": path,
+            "scheme": "http",
+            "server": ("localhost", 8000),
+            "headers": [(b"content-type", b"application/json")],
+        },
+        receive=receive,
+    )
+
+
+def test_multimodal_extract_text():
+    mm_content = [
+        {"type": "text", "text": "What is in this screenshot?"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ]
+    assert orchestrator._extract_message_text(mm_content) == "What is in this screenshot?"
+    assert router._extract_message_text(mm_content) == "What is in this screenshot?"
+    assert mover._extract_text(mm_content) == "What is in this screenshot?"
+
+    # Must not crash get_conversation_id or router._classify_request on multimodal content
+    msgs = [{"role": "user", "content": mm_content}]
+    conv_id = mover.get_conversation_id(msgs)
+    assert len(conv_id) == 12
+    assert router._classify_request(msgs) in ("local", "desktop", "triage_needed", "background")
+    print("test_multimodal_extract_text passed!")
+
+
+def test_symlink_confinement_in_execute_tool():
+    with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as project:
+        secret_file = os.path.join(outer, "secret.txt")
+        with open(secret_file, "w", encoding="utf-8") as f:
+            f.write("TOP_SECRET")
+
+        safe_file = os.path.join(project, "hello.py")
+        with open(safe_file, "w", encoding="utf-8") as f:
+            f.write("def greet():\n    return 'hi'\n")
+
+        escape_link = os.path.join(project, "escape.txt")
+        os.symlink(secret_file, escape_link)
+
+        # Normal file read succeeds
+        ok_res = orchestrator._execute_tool("orchestrator_read_file", {"path": "hello.py"}, project)
+        assert "def greet" in ok_res
+
+        # Symlink pointing outside project_dir is blocked
+        blocked_res = orchestrator._execute_tool("orchestrator_read_file", {"path": "escape.txt"}, project)
+        assert "TOP_SECRET" not in blocked_res
+        assert "escapes" in blocked_res.lower()
+
+        # Symlinked file inside directory expansion is skipped
+        escape_py = os.path.join(project, "leak.py")
+        os.symlink(secret_file, escape_py)
+        expand_res = orchestrator._execute_tool("orchestrator_expand_dir", {"path": "."}, project)
+        assert "hello.py" in expand_res
+        assert "leak.py" not in expand_res
+    print("test_symlink_confinement_in_execute_tool passed!")
+
+
+def test_git_clone_rejects_option_injection():
+    msgs = [{"role": "user", "content": "!clone --repo --upload-pack=touch_/tmp/pwned"}]
+    res = orchestrator._handle_clone_command(msgs)
+    assert "Invalid repository URL" in res
+
+    assert not orchestrator._is_valid_git_url("--upload-pack=evil")
+    assert not orchestrator._is_valid_git_url("file:///etc/passwd")
+    assert orchestrator._is_valid_git_url("https://github.com/user/repo.git")
+    assert orchestrator._is_valid_git_url("git@github.com:user/repo.git")
+    print("test_git_clone_rejects_option_injection passed!")
+
+
+def test_ssrf_guard_blocks_internal_targets():
+    blocked_urls = [
+        "http://127.0.0.1:8000/v1/shutdown_expert",
+        "http://localhost:8000/health",
+        "http://host.docker.internal:8000/v1/shutdown_expert",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://192.168.1.1/admin",
+        "http://10.0.0.1/",
+        "http://[::1]:8000/",
+        "file:///etc/passwd",
+        "ftp://example.com/file",
+    ]
+    for url in blocked_urls:
+        ok, reason = fetch_page.validate_public_url(url)
+        assert not ok, f"Expected SSRF guard to block {url}, got ok=True"
+        assert reason
+
+    # Public IP literal should be allowed
+    ok_pub, _ = fetch_page.validate_public_url("https://1.1.1.1/")
+    assert ok_pub
+    print("test_ssrf_guard_blocks_internal_targets passed!")
+
+
+async def test_non_streaming_user_request_not_hijacked_when_warm():
+    orig_warm = orchestrator.expert_warm_until
+    orig_comfy_active = orchestrator.is_comfy_active
+    orig_comfy_count = orchestrator.get_comfy_history_count
+    try:
+        orchestrator.expert_warm_until = time.time() + 600
+        orchestrator.is_comfy_active = AsyncMock(return_value=False)
+        orchestrator.get_comfy_history_count = AsyncMock(return_value=0)
+
+        # 1. Background non-streaming title ping SHOULD still be silenced with "Analyzing..."
+        bg_req = _make_request(
+            "/v1/chat/completions",
+            {
+                "model": "Bob",
+                "stream": False,
+                "messages": [{"role": "user", "content": "### Task:\nGenerate a short title for this chat"}],
+            },
+        )
+        bg_resp = await orchestrator.proxy_ollama(bg_req)
+        bg_data = json.loads(bg_resp.body)
+        assert bg_data["choices"][0]["message"]["content"] == "Analyzing..."
+
+        # 2. Legitimate non-streaming user multimodal message MUST NOT crash or return "Analyzing..."
+        user_req = _make_request(
+            "/v1/chat/completions",
+            {
+                "model": "Bob",
+                "stream": False,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "!lock"},
+                            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                        ],
+                    }
+                ],
+            },
+        )
+        orig_locked = orchestrator.vram_locked
+        try:
+            user_resp = await orchestrator.proxy_ollama(user_req)
+            user_data = json.loads(user_resp.body)
+            assert "VRAM Locked" in user_data["choices"][0]["message"]["content"]
+        finally:
+            orchestrator.vram_locked = orig_locked
+    finally:
+        orchestrator.expert_warm_until = orig_warm
+        orchestrator.is_comfy_active = orig_comfy_active
+        orchestrator.get_comfy_history_count = orig_comfy_count
+    print("test_non_streaming_user_request_not_hijacked_when_warm passed!")
+
+
+async def test_router_wol_lock_prevents_duplicate_wake():
+    orig_health = router._check_desktop_health
+    orig_wol = router._send_wol
+    orig_kill = router._kill_desktop_gui
+    orig_ssh = router._start_desktop_services
+    orig_boot = router.WOL_BOOT_WAIT
+    orig_poll = router.WOL_POLL_INTERVAL
+    orig_timeout = router.WOL_HEALTH_TIMEOUT
+    orig_lock = router._wake_lock
+
+    state = {"online": False, "wol_calls": 0, "ssh_calls": 0}
+
+    async def fake_health():
+        return state["online"]
+
+    async def fake_wol():
+        state["wol_calls"] += 1
+        return True
+
+    async def fake_kill():
+        return None
+
+    async def fake_ssh():
+        state["ssh_calls"] += 1
+        await asyncio.sleep(0.05)
+        state["online"] = True
+
+    try:
+        router._wake_lock = None
+        router._check_desktop_health = fake_health
+        router._send_wol = fake_wol
+        router._kill_desktop_gui = fake_kill
+        router._start_desktop_services = fake_ssh
+        router.WOL_BOOT_WAIT = 0
+        router.WOL_POLL_INTERVAL = 0.01
+        router.WOL_HEALTH_TIMEOUT = 5
+
+        r1, r2, r3 = await asyncio.gather(
+            router.ensure_desktop_ready(),
+            router.ensure_desktop_ready(),
+            router.ensure_desktop_ready(),
+        )
+        assert r1 and r2 and r3
+        assert state["wol_calls"] == 1, f"Expected 1 WoL call, got {state['wol_calls']}"
+        assert state["ssh_calls"] == 1, f"Expected 1 SSH call, got {state['ssh_calls']}"
+    finally:
+        router._check_desktop_health = orig_health
+        router._send_wol = orig_wol
+        router._kill_desktop_gui = orig_kill
+        router._start_desktop_services = orig_ssh
+        router.WOL_BOOT_WAIT = orig_boot
+        router.WOL_POLL_INTERVAL = orig_poll
+        router.WOL_HEALTH_TIMEOUT = orig_timeout
+        router._wake_lock = orig_lock
+    print("test_router_wol_lock_prevents_duplicate_wake passed!")
+
+
+async def test_router_ssh_uses_exec_not_shell():
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    fake_proc.communicate = AsyncMock(return_value=(b"ok", b""))
+
+    with (
+        patch.object(router, "DESKTOP_SSH_USER", "mtr"),
+        patch.object(router, "DESKTOP_SSH_HOST", "192.168.1.50"),
+        patch.object(router, "DESKTOP_WORKSPACE_DIR", "~/br.ai.n"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=fake_proc)) as mock_exec,
+    ):
+        await router._start_desktop_services()
+        assert mock_exec.await_count == 1
+        args = mock_exec.await_args.args
+        assert args[0] == "ssh"
+        assert "StrictHostKeyChecking=accept-new" in args
+        assert "mtr@192.168.1.50" in args
+        assert "--" in args
+    print("test_router_ssh_uses_exec_not_shell passed!")
+
+
+async def main():
+    test_multimodal_extract_text()
+    test_symlink_confinement_in_execute_tool()
+    test_git_clone_rejects_option_injection()
+    test_ssrf_guard_blocks_internal_targets()
+    await test_non_streaming_user_request_not_hijacked_when_warm()
+    await test_router_wol_lock_prevents_duplicate_wake()
+    await test_router_ssh_uses_exec_not_shell()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

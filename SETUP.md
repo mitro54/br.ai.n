@@ -2,12 +2,13 @@ This document outlines the step-by-step process to build the Unified Local AI Wo
 
 ---
 
-## ⚡ Quick Start: Automatic Installer
-If you are already in WSL2 with Docker and NVIDIA drivers installed, you can skip the manual steps and run the unified installer:
+## ⚡ Quick Start: Automatic Installer & Updater
+If you are on Linux or WSL2 with Docker and NVIDIA drivers installed, run the unified bootstrapper (installs `uv`, builds `llama.cpp` with CUDA, downloads Qwen 4 `UD-IQ4_XS` + `mmproj`, pulls `qwen2.5:1.5b`, sets up ComfyUI, and starts the Docker stack):
 
 ```bash
 chmod +x setup_workspace.sh
 ./setup_workspace.sh
+# Optional flags: --skip-model, --skip-llamacpp, --skip-comfy, --skip-docker, --with-qwen38
 ```
 
 **For a Distributed (2-Device) Setup:**
@@ -15,6 +16,12 @@ If you are offloading the frontend router to a Raspberry Pi, run the Pi-specific
 ```bash
 chmod +x setup_pi.sh
 ./setup_pi.sh
+```
+
+**Keeping Either Node Up to Date:**
+```bash
+./update.sh           # Auto-detects Desktop vs Raspberry Pi
+./update.sh --check   # Dry-run version check
 ```
 
 ---
@@ -44,35 +51,51 @@ nvidia-smi
 
 ---
 
-## Phase 2: The LLM Engine (Ollama Configuration)
+## Phase 2: The LLM Engines (`llama.cpp` + Ollama)
 
-1. **Verify Ollama Installation:** Ensure the Ollama service is running in WSL2. 
-2. **Pull and build models:** Ensure the resident router and optimized expert models are present.
+### A. Primary Expert (`llama.cpp` + Qwen 4 35B-A3B)
+1. **Build `llama.cpp` with CUDA:**
    ```bash
-   # Pull the resident router model
+   git clone https://github.com/ggml-org/llama.cpp.git ~/llama.cpp
+   cd ~/llama.cpp
+   cmake -B build -DGGML_CUDA=ON -DLLAMA_CURL=ON
+   cmake --build build --config Release -j"$(nproc)"
+   ```
+2. **Download Qwen 4 35B-A3B (`UD-IQ4_XS` + Vision `mmproj`):**
+   ```bash
+   uv tool install huggingface_hub
+   hf download unsloth/Qwen4-35B-A3B-GGUF \
+     --include "UD-IQ4_XS/*" --include "mmproj-BF16.gguf" \
+     --local-dir ~/models/Qwen4-35B-A3B-GGUF
+   ```
+   *(The orchestrator automatically detects `~/llama.cpp/build/bin/llama-server` and loads the presets defined in `models.json` on demand.)*
+
+### B. Resident Router & Optional Ollama Experts
+1. **Verify Ollama Installation:** Ensure the Ollama service is running.
+2. **Pull the resident router model (and any optional Ollama models):**
+   ```bash
+   # Required resident router model
    ollama pull qwen2.5:1.5b
 
-   # Pull the base 27B model
+   # Optional: Ollama-hosted 27B expert (auto-appears in Open WebUI dropdown)
    ollama pull qwen3.8:27b
-
-   # Create the optimized 65k context Expert model (recommended for 24GB VRAM)
    ollama create qwen3.8opt:latest -f Modelfile.qwen38opt
    ```
 
-3. **Apply VRAM Guardrail:** You must set the environment variable globally in the Ollama systemd service to ensure models drop from memory.
-3.1 Run: 
-```bash
-sudo systemctl edit ollama.service
-```
-3.2 Add this under the [Service] block:
-```bash
-Environment="OLLAMA_KEEP_ALIVE=0"
-```
-3.3 Then reload and restart:
-```bash
-sudo systemctl daemon-reload
-sudo systemctl restart ollama
-```
+3. **Apply VRAM Guardrail:** Set `OLLAMA_KEEP_ALIVE=0` globally in the Ollama systemd service so idle Ollama models drop from VRAM immediately:
+   ```bash
+   sudo systemctl edit ollama.service
+   ```
+   Add under `[Service]`:
+   ```ini
+   [Service]
+   Environment="OLLAMA_KEEP_ALIVE=0"
+   ```
+   Then reload and restart:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl restart ollama
+   ```
 
 ---
 
@@ -169,179 +192,21 @@ python main.py --listen 0.0.0.0
 4. **Export API Workflow:** Open the ComfyUI web interface (`http://localhost:8188`), build your favorite workflow, and click **"Save (API Format)"**. Save this as `workflow_api.json` in your project root.
    * *Note: You must enable "Enable Dev mode" in ComfyUI settings to see the API export button.*
 
-5. **Integration (The Orchestrator Proxy):** This provides the Mutex lock and the "Fast Orchestrator" tier. Create `orchestrator.py`:
-
-```python
-import asyncio
-import httpx
-import os
-import json
-import logging
-from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse, JSONResponse
-
-# Setup logging
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-logger = logging.getLogger("Orchestrator")
-
-app = FastAPI(title="AI Workspace Orchestrator Proxy")
-gpu_lock = asyncio.Lock()
-
-# Model Configs
-ROUTER_MODEL = "qwen2.5:1.5b"
-EXPERT_MODEL = "qwen3.8:27b"
-OLLAMA_URL = "http://localhost:11434"
-COMFYUI_URL = "http://localhost:8188"
-WORKFLOW_PATH = "workflow_api.json"
-
-async def get_intent(prompt: str) -> str:
-    """Uses the fast router model to categorize the intent."""
-    async with httpx.AsyncClient() as client:
-        payload = {
-            "model": ROUTER_MODEL,
-            "messages": [
-                {"role": "system", "content": "Classify intent: FAST (chat), EXPERT (coding/complex), or IMAGE. Reply with a single word."}, 
-                {"role": "user", "content": prompt}
-            ],
-            "stream": False,
-            "keep_alive": -1  # Keep router pinned to VRAM
-        }
-        try:
-            resp = await client.post(f"{OLLAMA_URL}/v1/chat/completions", json=payload, timeout=2.0)
-            resp.raise_for_status()
-            intent = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "EXPERT").upper()
-            logger.info(f"Intent classified as: {intent}")
-            return intent
-        except Exception as e:
-            logger.warning(f"Intent routing failed: {e}. Defaulting to EXPERT.")
-            return "EXPERT"
-
-async def stream_proxy(url: str, body: dict, req_lock: asyncio.Lock = None):
-    """Proxies the request, conditionally locking the GPU."""
-    async with httpx.AsyncClient(timeout=None) as client:
-        if req_lock:
-            async with req_lock:
-                logger.info("Expert GPU Lock Acquired.")
-                async with client.stream("POST", url, json=body) as resp:
-                    async for chunk in resp.aiter_bytes():
-                        yield chunk
-                logger.info("Expert GPU Lock Released.")
-        else:
-            logger.info("Fast Path execution (No lock).")
-            async with client.stream("POST", url, json=body) as resp:
-                async for chunk in resp.aiter_bytes():
-                    yield chunk
-
-@app.post("/v1/chat/completions")
-async def proxy_ollama(request: Request):
-    try:
-        body = await request.json()
-        messages = body.get("messages", [])
-        user_prompt = messages[-1].get("content", "") if messages else ""
-        
-        # 1. Check for Multimedia (Vision) logic
-        has_images = any("image_url" in str(msg) for msg in messages)
-        intent = await get_intent(user_prompt)
-        
-        # 2. Expert Path Escalation: Vision, Large Context or Orchestrator decision
-        is_expert = has_images or "EXPERT" in intent or len(user_prompt) > 2000
-        target_model = EXPERT_MODEL if is_expert else ROUTER_MODEL
-        body["model"] = target_model
-        
-        logger.info(f"Routing request to model: {target_model}")
-        
-        return StreamingResponse(
-            stream_proxy(f"{OLLAMA_URL}/v1/chat/completions", body, req_lock=gpu_lock if is_expert else None),
-            media_type="text/event-stream"
-        )
-    except Exception as e:
-        logger.error(f"Orchestrator Chat Error: {e}", exc_info=True)
-        return JSONResponse(status_code=500, content={"error": f"Orchestrator Chat Error: {str(e)}"})
-
-@app.post("/v1/audio/transcriptions")
-async def proxy_transcription(request: Request):
-    """Pass through to Ollama's Whisper endpoint without locking the GPU."""
-    try:
-        async with httpx.AsyncClient() as client:
-            form_data = await request.form()
-            file = form_data.get("file")
-            if not file:
-                return JSONResponse(status_code=400, content={"error": "No file provided"})
-            
-            files = {"file": (file.filename, file.file, file.content_type)}
-            resp = await client.post(f"{OLLAMA_URL}/v1/audio/transcriptions", files=files, data=form_data)
-            return JSONResponse(content=resp.json(), status_code=resp.status_code)
-    except Exception as e:
-        logger.error(f"Transcription Proxy Error: {e}")
-        return JSONResponse(status_code=500, content={"error": f"Transcription Error: {str(e)}"})
-
-@app.post("/v1/images/generations")
-async def proxy_comfyui(request: Request):
-    async with gpu_lock:
-        try:
-            logger.info("ComfyUI GPU Lock Acquired. Generating Image.")
-            body = await request.json()
-            prompt_text = body.get("prompt", "")
-            
-            with open(WORKFLOW_PATH, 'r') as f:
-                workflow = json.load(f)
-            
-            # Inject prompt into the node that handles text encoding
-            for node_id in workflow:
-                if workflow[node_id].get("class_type") == "CLIPTextEncode":
-                    workflow[node_id]["inputs"]["text"] = prompt_text
-                    break
-
-            async with httpx.AsyncClient() as client:
-                p_resp = await client.post(f"{COMFYUI_URL}/prompt", json={"prompt": workflow}, timeout=5.0)
-                p_resp.raise_for_status()
-                p_id = p_resp.json().get("prompt_id")
-                
-                # Poll history with a retry limit
-                retries = 0
-                max_retries = 60  # Wait up to 60 seconds
-                while retries < max_retries:
-                    h_resp = await client.get(f"{COMFYUI_URL}/history/{p_id}")
-                    history = h_resp.json()
-                    
-                    if p_id in history:
-                        outputs = history[p_id].get("outputs", {})
-                        if outputs:
-                            node_id = list(outputs.keys())[0]
-                            images = outputs[node_id].get("images", [])
-                            if images:
-                                filename = images[0].get("filename")
-                                logger.info(f"Image generated: {filename}")
-                                # In a real implementation, you'd return the actual image bytes or URL.
-                                # Assuming Open WebUI requires standard OpenAI schema output:
-                                return JSONResponse(content={
-                                    "created": 1,
-                                    "data": [{"url": f"{COMFYUI_URL}/view?filename={filename}"}]
-                                })
-                        break
-                    
-                    await asyncio.sleep(1)
-                    retries += 1
-                
-                if retries >= max_retries:
-                    raise TimeoutError("ComfyUI generation timed out.")
-                    
-        except Exception as e:
-            logger.error(f"ComfyUI Proxy Error: {e}", exc_info=True)
-            return JSONResponse(status_code=500, content={"error": f"ComfyUI Proxy Error: {str(e)}"})
-        finally:
-            logger.info("ComfyUI GPU Lock Released.")
-
-if __name__ == "__main__":
-    import uvicorn
-    # Standard parameters for ASGI production stability
-    uvicorn.run("orchestrator:app", host="0.0.0.0", port=8000, reload=False, log_level="info", access_log=False)
-```
-
-6. **Run Orchestrator:**
-```bash
-python orchestrator.py
-```
+5. **Install Python Environment & Run the Orchestrator Proxy:**
+   This repository already includes `orchestrator.py`, `models.json`, `context_compactor.py`, and `mover.py`. Sync the locked `uv` environment and launch:
+   ```bash
+   uv sync
+   uv run python orchestrator.py
+   ```
+   Or start the entire stack (Docker + Orchestrator + ComfyUI) at once:
+   ```bash
+   ./start_standalone.sh
+   ```
+   Verify the proxy is healthy and serving your model dropdown list:
+   ```bash
+   curl http://localhost:8000/health
+   curl http://localhost:8000/v1/models
+   ```
 
 ---
 
@@ -407,7 +272,7 @@ To ensure the `orchestrator.py` script and Docker deployment remain stable as yo
 3. **Type Checking:** Use `mypy` to ensure async logic is properly typed.
 4. **Docker Confidence:** Add a step to run `docker compose build` to verify the syntax and dependencies of the Core Stack.
 
-**Example `ci.yml` Fragment:**
+**Included `.github/workflows/ci.yml`:**
 ```yaml
 name: CI
 on: [push, pull_request]
@@ -423,4 +288,11 @@ jobs:
       run: uv sync --frozen
     - name: Lint with Ruff
       run: uv run ruff check .
+    - name: Run Unit Tests
+      run: |
+        uv run python test_advanced_mover.py
+        uv run python test_context_compactor.py
+        uv run python test_model_registry.py
+        uv run python test_router.py
+        uv run python test_security.py
 ```

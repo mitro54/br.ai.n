@@ -540,8 +540,8 @@ async def _start_llamacpp_server(config: dict):
             if "--flash-attn" not in cmd and "-fa" not in cmd:
                 env["LLAMA_ARG_FLASH_ATTN"] = "on"
 
-            log_file = open("llama-server.log", "a")  # noqa: ASYNC230, SIM115
-            proc = subprocess.Popen(cmd, env=env, stdout=log_file, stderr=subprocess.STDOUT)  # noqa: ASYNC220
+            with open("llama-server.log", "a") as log_file:  # noqa: ASYNC230
+                proc = subprocess.Popen(cmd, env=env, stdout=log_file, stderr=subprocess.STDOUT)  # noqa: ASYNC220
             _managed_processes[model] = proc
             _managed_cmds[model] = cmd
 
@@ -590,10 +590,10 @@ async def _stop_llamacpp_server(config: dict):
         if proc.poll() is None:
             proc.terminate()
             try:
-                proc.wait(timeout=10)
+                await asyncio.to_thread(proc.wait, 10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=5)
+                await asyncio.to_thread(proc.wait, 5)
             logger.info(f"llama.cpp: Stopped {model}")
         del _managed_processes[model]
     _managed_cmds.pop(model, None)
@@ -1530,9 +1530,13 @@ async def shutdown_expert():
             logger.info(f"Shutting down managed process for {model_name}...")
             proc.terminate()
             try:
-                proc.wait(timeout=5)
+                await asyncio.to_thread(proc.wait, 5)
             except (subprocess.SubprocessError, OSError):
                 proc.kill()
+                try:
+                    await asyncio.to_thread(proc.wait, 5)
+                except (subprocess.SubprocessError, OSError):
+                    pass
             killed_count += 1
 
         # Cleanup state
@@ -1549,6 +1553,55 @@ async def shutdown_expert():
 
     logger.info(f"VRAM Cleanup: Terminated {killed_count} tracked expert processes.")
     return JSONResponse(content={"status": "ok", "processes_killed": killed_count})
+
+def _extract_message_text(content) -> str:
+    """Safely extract plain text from str, None, or OpenAI multimodal content lists."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(parts)
+    return "" if content is None else str(content)
+
+
+def _resolve_confined_path(root_dir: str, rel_path: str) -> str | None:
+    """Resolve rel_path inside root_dir and ensure symlinks/traversal cannot escape root_dir."""
+    if not root_dir or rel_path is None:
+        return None
+    real_root = os.path.realpath(root_dir)
+    candidate = os.path.join(real_root, rel_path) if rel_path else real_root
+    real_target = os.path.realpath(candidate)
+    try:
+        if os.path.commonpath([real_root, real_target]) != real_root:
+            return None
+    except ValueError:
+        return None
+    return real_target
+
+
+def _latest_builder_container() -> str:
+    """Return the most recent cline-builder container name without invoking a shell."""
+    result = subprocess.run(
+        ["docker", "ps", "-a", "--filter", "name=cline-builder", "--format", "{{.Names}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return ""
+    for line in result.stdout.splitlines():
+        name = line.strip()
+        if name:
+            return name
+    return ""
+
 
 @app.post("/api/chat")
 @app.post("/v1/chat/completions")
@@ -1570,7 +1623,7 @@ async def proxy_ollama(request: Request):
     is_background_task = False
     if messages:
         last_msg = messages[-1]
-        last_content = str(last_msg.get("content", "")).lower()
+        last_content = _extract_message_text(last_msg.get("content")).lower()
         role = last_msg.get("role", "")
 
         # 1. Generation State Tracking
@@ -1581,7 +1634,9 @@ async def proxy_ollama(request: Request):
 
         # 2. Categorization
         # Detect UI-injected context tags
-        system_content = "".join([m.get("content", "") for m in messages if m.get("role") == "system"]).lower()
+        system_content = "".join(
+            _extract_message_text(m.get("content")) for m in messages if m.get("role") == "system"
+        ).lower()
         has_injected_context = "the requested image has been created" in system_content or "<context>" in system_content
 
         # Background tasks (Follow-ups, titles, etc.)
@@ -1660,7 +1715,11 @@ async def proxy_ollama(request: Request):
         maintenance_commands = ["!status", "!stop", "!move", "!build", "!lock", "!unlock", "!doctor"]
         is_maintenance_followup = False
         if is_background_task and len(messages) >= 3:
-            prev_user_msg = messages[-3].get("content", "").lower() if messages[-3].get("role") == "user" else ""
+            prev_user_msg = (
+                _extract_message_text(messages[-3].get("content")).lower()
+                if messages[-3].get("role") == "user"
+                else ""
+            )
             if any(cmd in prev_user_msg for cmd in maintenance_commands):
                 is_maintenance_followup = True
 
@@ -1675,12 +1734,12 @@ async def proxy_ollama(request: Request):
 
     # =============================================================================
 
-    # 2. Fast Exit for Background Traffic
-    if not is_streaming and (time.time() < expert_warm_until or vram_locked):
+    # 2. Fast Exit for Background Traffic (never hijack legitimate non-streaming user requests)
+    if is_background_task and not is_streaming and (time.time() < expert_warm_until or vram_locked):
         return _silent_response(is_native, "Analyzing...")
 
     # 3. Early Command Handling (Before Lock)
-    prompt_lower = (messages[-1].get("content", "") if messages else "").lower()
+    prompt_lower = _extract_message_text(messages[-1].get("content")).lower() if messages else ""
     if not is_background_task:
         if "!lock" in prompt_lower:
             vram_locked = True
@@ -1703,7 +1762,7 @@ async def proxy_ollama(request: Request):
             logger.info("Command: Switched to General Mode.")
         elif "!move" in prompt_lower:
             logger.info("Command: Move initiated.")
-            success = mover.handle_move(messages)
+            success = await asyncio.to_thread(mover.handle_move, messages)
             msg = "Files moved!" if "Moved" in success else "Files failed to move!"
             return _command_response(msg, is_streaming, is_native)
         elif "!build" in prompt_lower:
@@ -1716,15 +1775,15 @@ async def proxy_ollama(request: Request):
             return _command_response(clone_msg, is_streaming, is_native)
         elif "!stop" in prompt_lower:
             logger.info("Command: Stop pipeline triggered.")
-            stop_msg = _stop_build_pipeline()
+            stop_msg = await asyncio.to_thread(_stop_build_pipeline)
             return _command_response(stop_msg, is_streaming, is_native)
         elif "!status" in prompt_lower:
             logger.info("Command: Status check triggered.")
-            status_msg = _check_build_status()
+            status_msg = await asyncio.to_thread(_check_build_status)
             return _command_response(status_msg, is_streaming, is_native)
         elif "!logs" in prompt_lower:
             logger.info("Command: Logs check triggered.")
-            logs_msg = _check_build_logs()
+            logs_msg = await asyncio.to_thread(_check_build_logs)
             return _command_response(logs_msg, is_streaming, is_native)
         elif "!doctor" in prompt_lower:
             logger.info("Command: Doctor diagnostic check triggered.")
@@ -2093,28 +2152,9 @@ def _command_response(text: str, is_streaming: bool = False, is_native: bool = F
 
 def _execute_tool(name: str, args: dict, project_dir: str) -> str:
     """Executes a native orchestrator tool."""
-    path = args.get("path", "")
-    if not path or not project_dir:
-        return "Error: Missing path or project directory."
-
-    # Sanitize path
-    safe_rel_path = mover.sanitize_path(path)
-    abs_path = os.path.join(project_dir, safe_rel_path)
-
-    if name == "orchestrator_read_file":
+    if name == "orchestrator_build_logs":
         try:
-            if not os.path.exists(abs_path):
-                return f"Error: File `{safe_rel_path}` not found."
-            with open(abs_path, "r", encoding="utf-8") as f:
-                content = f.read()
-                return content
-        except OSError as e:
-            return f"Error reading file: {e}"
-
-    elif name == "orchestrator_build_logs":
-        try:
-            cmd = "docker ps -a --filter name=cline-builder --format '{{.Names}}' | head -n 1"
-            container_name = subprocess.check_output(cmd, shell=True, text=True).strip()
+            container_name = _latest_builder_container()
             if not container_name:
                 return "Error: No build pipelines found."
 
@@ -2131,6 +2171,25 @@ def _execute_tool(name: str, args: dict, project_dir: str) -> str:
         except (subprocess.SubprocessError, OSError) as e:
             return f"Error fetching logs: {e}"
 
+    path = args.get("path", "")
+    if not path or not project_dir:
+        return "Error: Missing path or project directory."
+
+    # Sanitize and strictly confine path (including symlink resolution) inside project_dir
+    safe_rel_path = mover.sanitize_path(path)
+    abs_path = _resolve_confined_path(project_dir, safe_rel_path)
+    if not abs_path:
+        return f"Error: Path `{path}` escapes project directory."
+
+    if name == "orchestrator_read_file":
+        try:
+            if not safe_rel_path or not os.path.isfile(abs_path):
+                return f"Error: File `{safe_rel_path or path}` not found."
+            with open(abs_path, encoding="utf-8") as f:
+                return f.read()
+        except OSError as e:
+            return f"Error reading file: {e}"
+
     elif name == "orchestrator_expand_dir":
         try:
             if not os.path.exists(abs_path) or not os.path.isdir(abs_path):
@@ -2141,13 +2200,15 @@ def _execute_tool(name: str, args: dict, project_dir: str) -> str:
             signature_re = re.compile(r"^\s*(?:class|def|function|interface|type|async\s+function)\s+([a-zA-Z0-9_]+)", re.MULTILINE)
 
             for item in os.listdir(abs_path):
-                item_path = os.path.join(abs_path, item)
+                item_path = _resolve_confined_path(project_dir, os.path.join(safe_rel_path, item))
+                if not item_path:
+                    continue
                 if os.path.isdir(item_path):
                     if item not in ["node_modules", ".git", "venv", ".venv", "__pycache__", "dist", "build"]:
                         skeleton.append(f"{item}/ (directory)")
                 elif item.endswith((".py", ".ts", ".js", ".tsx", ".jsx", ".go", ".rs", ".java", ".c", ".cpp")):
                     try:
-                        with open(item_path, "r", encoding="utf-8") as f:
+                        with open(item_path, encoding="utf-8") as f:
                             content = f.read()
                             matches = signature_re.findall(content)
                             skeleton.append(f"{item}")
@@ -2404,22 +2465,34 @@ def _parse_file_mentions(text: str, project_dir: str) -> str:
     return "\n".join(context_blocks) if len(context_blocks) > 1 else ""
 
 
+def _is_valid_git_url(url: str) -> bool:
+    """Reject option-like values and require a standard git URL format."""
+    if not url or url.startswith("-"):
+        return False
+    return url.startswith(("https://", "http://", "ssh://", "git://", "git@"))
+
+
 def _handle_clone_command(messages: list) -> str:
     """Handles !clone command by cloning the repo into the conversation project directory."""
     try:
-        last_msg = messages[-1].get("content", "").strip()
+        last_msg = _extract_message_text(messages[-1].get("content")).strip()
         parts = last_msg.split()
         repo_url = None
         kb_url = None
 
         for i, part in enumerate(parts):
-            if part.startswith(("http", "git@")):
+            if part.startswith(("http", "git@", "ssh://", "git://")):
                 if i > 0 and parts[i-1] == "--kb":
                     kb_url = part
                 elif repo_url is None:
                     repo_url = part
             elif part == "--repo" and i + 1 < len(parts):
                 repo_url = parts[i+1]
+
+        if repo_url is not None and not _is_valid_git_url(repo_url):
+            return "❌ **Clone Failed:** Invalid repository URL."
+        if kb_url is not None and not _is_valid_git_url(kb_url):
+            return "❌ **Clone Failed:** Invalid knowledge base URL."
 
         # Resolve target_dir
         repo_url_provided = repo_url is not None
@@ -2429,13 +2502,14 @@ def _handle_clone_command(messages: list) -> str:
         repo_name = "project"
 
         if repo_url_provided:
-            repo_name = repo_url.rstrip('/').split('/')[-1].replace('.git', '')
+            raw_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
+            repo_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", raw_name).strip("._") or "project"
             prefix = repo_name[:60]
             conv_id = mover.get_conversation_id(messages)
             target_dir = os.path.join("conversations", f"{prefix}_{conv_id}")
         elif bound_dir:
             target_dir = bound_dir
-            repo_name = os.path.basename(bound_dir).split('_')[0]
+            repo_name = os.path.basename(bound_dir).split("_")[0]
         else:
             return "❌ **Clone Failed:** No repository URL provided and no existing project is bound."
 
@@ -2449,16 +2523,16 @@ def _handle_clone_command(messages: list) -> str:
                 return f"✅ **Project & KB Bound:** `{repo_name}` is already linked with its knowledge base."
 
             logger.info(f"Existing project found, but KB is missing. Cloning KB from {kb_url}...")
-            subprocess.run(["git", "clone", kb_url, kb_dir], check=True, capture_output=True)
+            subprocess.run(["git", "clone", "--", kb_url, kb_dir], check=True, capture_output=True)
             return f"✅ **Linked Knowledge Base:** Added `.knowledge_base/` to existing project `{repo_name}`."
 
-        subprocess.run(["git", "clone", repo_url, target_dir], check=True, capture_output=True)
+        subprocess.run(["git", "clone", "--", repo_url, target_dir], check=True, capture_output=True)
 
         msg = f"✅ **Cloned Repository:** `{repo_name}` into bound conversation folder.\n"
 
         if kb_url:
             kb_dir = os.path.join(target_dir, ".knowledge_base")
-            subprocess.run(["git", "clone", kb_url, kb_dir], check=True, capture_output=True)
+            subprocess.run(["git", "clone", "--", kb_url, kb_dir], check=True, capture_output=True)
             msg += "✅ **Linked Knowledge Base:** Cloned into `.knowledge_base/`.\n"
 
         # Get pruned directory tree
@@ -2487,16 +2561,16 @@ async def _trigger_build_pipeline(messages: list) -> str:
     """
     try:
         # 1. Handle direct cloning if repo info is provided in the build command
-        last_msg = messages[-1].get("content", "").strip()
+        last_msg = _extract_message_text(messages[-1].get("content")).strip()
         if "--repo" in last_msg or "http" in last_msg or "git@" in last_msg:
             logger.info("Direct repo/kb info detected in !build command. Triggering clone sync...")
-            clone_status = _handle_clone_command(messages)
+            clone_status = await asyncio.to_thread(_handle_clone_command, messages)
             if "❌" in clone_status:
                 return clone_status
 
         # 2. Extract files via mover
         # This creates the project folder in ./conversations/
-        status_msg = mover.handle_move(messages)
+        status_msg = await asyncio.to_thread(mover.handle_move, messages)
         target_dir = None
         if "No code snippets" in status_msg:
             # Check if we already have a bound project
@@ -2578,8 +2652,7 @@ async def _trigger_build_pipeline(messages: list) -> str:
 def _check_build_logs() -> str:
     """Fetches the latest logs from the active or most recent build pipeline."""
     try:
-        cmd = "docker ps -a --filter name=cline-builder --format '{{.Names}}' | head -n 1"
-        container_name = subprocess.check_output(cmd, shell=True, text=True).strip()
+        container_name = _latest_builder_container()
 
         if not container_name:
             return "📭 **No build pipelines found.**"
@@ -2615,7 +2688,10 @@ def _check_build_status() -> str:
         lines = result.stdout.strip().split("\n")
         report = ["🔍 **Build Pipeline Status:**", ""]
         for line in lines:
-            name, status, age = line.split("\t")
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            name, status, age = parts[0], parts[1], parts[2]
             icon = "🟢" if "Up" in status else "⚪"
             report.append(f"{icon} `{name}`: {status} (Started {age} ago)")
 

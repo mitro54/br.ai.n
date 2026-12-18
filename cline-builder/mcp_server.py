@@ -17,6 +17,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 # Re-use logic from tool modules
+from tools.fetch_page import fetch_and_clean
 from tools.kb_search import search_kb
 
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "http://searxng:8080")
@@ -64,24 +65,14 @@ def execute_web_search(query: str) -> str:
 
 
 def execute_fetch_page(url: str, max_chars: int = 15000) -> str:
-    """Fetch URL and return clean text/markdown."""
+    """Fetch public URL (with SSRF protection) and return clean text/markdown."""
     try:
-        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-            resp = client.get(url, headers=headers)
-            if resp.status_code != 200:
-                return f"Failed to fetch {url}: HTTP {resp.status_code}"
-
-            html = resp.text
-            # Basic tag stripping and cleaning
-            import re
-            text = re.sub(r"<script.*?</script>", "", html, flags=re.DOTALL | re.IGNORECASE)
-            text = re.sub(r"<style.*?</style>", "", text, flags=re.DOTALL | re.IGNORECASE)
-            text = re.sub(r"<[^>]+>", " ", text)
-            text = re.sub(r"\s+", " ", text).strip()
-            if len(text) > max_chars:
-                text = text[:max_chars] + f"\n... [Truncated at {max_chars} characters]"
-            return f"### Content from `{url}`\n\n{text}"
+        ok, text = fetch_and_clean(url, max_chars=max_chars, timeout=15.0)
+        if not ok:
+            return text
+        if not text:
+            return f"Page `{url}` returned empty content."
+        return f"### Content from `{url}`\n\n{text}"
     except Exception as e:  # noqa: BLE001
         return f"Error fetching {url}: {e}"
 

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import time
 from contextlib import asynccontextmanager
 
@@ -31,7 +32,7 @@ ROUTER_OLLAMA_URL = os.getenv("ROUTER_OLLAMA_URL", "http://localhost:11434")
 ROUTER_CTX = int(os.getenv("ROUTER_CTX", "4096"))
 
 # Desktop (Expert Node)
-DESKTOP_IP = os.getenv("DESKTOP_IP", "192.168.100.164")
+DESKTOP_IP = os.getenv("DESKTOP_IP", "127.0.0.1")
 DESKTOP_PORT = int(os.getenv("DESKTOP_PORT", "8000"))
 DESKTOP_ORCHESTRATOR_URL = f"http://{DESKTOP_IP}:{DESKTOP_PORT}"
 
@@ -40,9 +41,9 @@ WAKER_URL = os.getenv("WAKER_URL", "http://localhost:8000")
 WAKER_TOKEN = os.getenv("WAKER_TOKEN", "")
 
 # Desktop remote startup (SSH into desktop to launch orchestrator on demand)
-DESKTOP_SSH_USER = os.getenv("DESKTOP_SSH_USER", "mv")
+DESKTOP_SSH_USER = os.getenv("DESKTOP_SSH_USER", "")
 DESKTOP_SSH_HOST = os.getenv("DESKTOP_SSH_HOST", DESKTOP_IP)
-DESKTOP_WORKSPACE_DIR = os.getenv("DESKTOP_WORKSPACE_DIR", "/home/mv/ghub/br.ai.n")
+DESKTOP_WORKSPACE_DIR = os.getenv("DESKTOP_WORKSPACE_DIR", "~/br.ai.n")
 
 # WoL Timing
 WOL_BOOT_WAIT = int(os.getenv("WOL_BOOT_WAIT", "35"))        # Seconds to wait for OS boot after WoL
@@ -70,6 +71,32 @@ _desktop_online: bool = False
 _last_desktop_check: float = 0
 _desktop_check_interval = 30  # Cache desktop status for 30s
 _expert_warm_until: float = 0  # Mirrors desktop's expert_warm_until — skips triage while warm
+_wake_lock: asyncio.Lock | None = None
+
+
+def _get_wake_lock() -> asyncio.Lock:
+    """Lazily initialize the WoL lock on the active event loop."""
+    global _wake_lock
+    if _wake_lock is None:
+        _wake_lock = asyncio.Lock()
+    return _wake_lock
+
+
+def _extract_message_text(content) -> str:
+    """Safely extract plain text from str, None, or OpenAI multimodal content lists."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(parts)
+    return "" if content is None else str(content)
 
 
 # =============================================================================
@@ -237,14 +264,29 @@ async def _start_desktop_services():
     SSH into the desktop and launch the orchestrator + ComfyUI.
     Uses start_desktop.sh which starts services in the background via nohup.
     """
-    cmd = (
-        f"ssh -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o BatchMode=yes "
-        f"{DESKTOP_SSH_USER}@{DESKTOP_SSH_HOST} "
-        f"'cd {DESKTOP_WORKSPACE_DIR} && bash start_desktop.sh'"
-    )
+    if not DESKTOP_SSH_USER or not DESKTOP_SSH_HOST:
+        logger.warning("DESKTOP_SSH_USER or DESKTOP_SSH_HOST is not configured; skipping SSH startup.")
+        return
+
+    if DESKTOP_WORKSPACE_DIR.startswith("~/"):
+        cd_target = f'"$HOME"/{shlex.quote(DESKTOP_WORKSPACE_DIR[2:])}'
+    elif DESKTOP_WORKSPACE_DIR == "~":
+        cd_target = '"$HOME"'
+    else:
+        cd_target = shlex.quote(DESKTOP_WORKSPACE_DIR)
+    remote_cmd = f"cd {cd_target} && bash start_desktop.sh"
+
     try:
-        proc = await asyncio.create_subprocess_shell(
-            cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        proc = await asyncio.create_subprocess_exec(
+            "ssh",
+            "-o", "ConnectTimeout=10",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "BatchMode=yes",
+            f"{DESKTOP_SSH_USER}@{DESKTOP_SSH_HOST}",
+            "--",
+            remote_cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
         if proc.returncode == 0:
@@ -261,60 +303,69 @@ async def _start_desktop_services():
 
 async def ensure_desktop_ready() -> bool:
     """
-    Full desktop wake + start sequence:
+    Full desktop wake + start sequence (serialized via _wake_lock so concurrent
+    requests do not trigger duplicate WoL/SSH storms):
     1. Check if already online (skip everything if so)
-    2. Send WoL via waker service
-    3. Wait for OS to boot (~35s)
-    4. Kill GUI to free VRAM (optional)
-    5. SSH into desktop to start orchestrator + ComfyUI
-    6. Poll /health until the orchestrator is responding
+    2. Acquire _wake_lock and re-check /health
+    3. Send WoL via waker service
+    4. Wait for OS to boot (~35s)
+    5. Kill GUI to free VRAM (optional)
+    6. SSH into desktop to start orchestrator + ComfyUI
+    7. Poll /health until the orchestrator is responding
     """
     global _desktop_online, _last_desktop_check
 
-    # 1. Quick check — maybe it's already running
+    # 1. Fast check before acquiring lock
     if await _check_desktop_health():
         _desktop_online = True
         _last_desktop_check = time.time()
         return True
 
-    # 2. Send WoL
-    logger.info("Desktop is offline. Sending Wake-on-LAN...")
-    if not await _send_wol():
-        return False
-
-    # 3. Wait for the OS to boot
-    logger.info(f"Waiting {WOL_BOOT_WAIT}s for desktop to boot...")
-    await asyncio.sleep(WOL_BOOT_WAIT)
-
-    # 4. Kill GUI to free VRAM (before starting heavy AI services)
-    await _kill_desktop_gui()
-
-    # 5. Start orchestrator + ComfyUI via SSH
-    logger.info("Starting desktop services via SSH...")
-    await _start_desktop_services()
-
-    # 6. Poll /health until the orchestrator is ready
-    logger.info(f"Polling desktop /health for up to {WOL_HEALTH_TIMEOUT}s...")
-    deadline = time.time() + WOL_HEALTH_TIMEOUT
-    wol_resend_time = time.time()
-
-    while time.time() < deadline:
-        await asyncio.sleep(WOL_POLL_INTERVAL)
-
+    async with _get_wake_lock():
+        # Double-check in case another coroutine just finished waking the desktop
         if await _check_desktop_health():
-            logger.info("Desktop orchestrator is online and ready!")
             _desktop_online = True
             _last_desktop_check = time.time()
             return True
 
-        # Resend WoL every 30s in case the desktop didn't wake properly
-        if time.time() - wol_resend_time > 30:
-            logger.info("Resending WoL packet (safety retry)...")
-            await _send_wol()
-            wol_resend_time = time.time()
+        # 2. Send WoL
+        logger.info("Desktop is offline. Sending Wake-on-LAN...")
+        if not await _send_wol():
+            return False
 
-    logger.error(f"Desktop orchestrator did not become ready within {WOL_HEALTH_TIMEOUT}s.")
-    return False
+        # 3. Wait for the OS to boot
+        logger.info(f"Waiting {WOL_BOOT_WAIT}s for desktop to boot...")
+        await asyncio.sleep(WOL_BOOT_WAIT)
+
+        # 4. Kill GUI to free VRAM (before starting heavy AI services)
+        await _kill_desktop_gui()
+
+        # 5. Start orchestrator + ComfyUI via SSH
+        logger.info("Starting desktop services via SSH...")
+        await _start_desktop_services()
+
+        # 6. Poll /health until the orchestrator is ready
+        logger.info(f"Polling desktop /health for up to {WOL_HEALTH_TIMEOUT}s...")
+        deadline = time.time() + WOL_HEALTH_TIMEOUT
+        wol_resend_time = time.time()
+
+        while time.time() < deadline:
+            await asyncio.sleep(WOL_POLL_INTERVAL)
+
+            if await _check_desktop_health():
+                logger.info("Desktop orchestrator is online and ready!")
+                _desktop_online = True
+                _last_desktop_check = time.time()
+                return True
+
+            # Resend WoL every 30s in case the desktop didn't wake properly
+            if time.time() - wol_resend_time > 30:
+                logger.info("Resending WoL packet (safety retry)...")
+                await _send_wol()
+                wol_resend_time = time.time()
+
+        logger.error(f"Desktop orchestrator did not become ready within {WOL_HEALTH_TIMEOUT}s.")
+        return False
 
 
 # =============================================================================
@@ -327,7 +378,7 @@ async def analyze_request(messages: list) -> dict:
     Determines if a request needs the desktop expert or can be handled locally.
     """
     recent_msgs = [m for m in messages if m.get("role") == "user"][-2:]
-    context_text = "\n".join([m.get("content", "") for m in recent_msgs])
+    context_text = "\n".join(_extract_message_text(m.get("content")) for m in recent_msgs)
 
     system_msg = (
         "You are the Triage AI for a workspace. Read the user's prompt and evaluate it. "
@@ -383,7 +434,7 @@ def _classify_request(messages: list) -> str:
         return "local"
 
     last_msg = messages[-1]
-    last_content = str(last_msg.get("content", "")).lower()
+    last_content = _extract_message_text(last_msg.get("content")).lower()
     role = last_msg.get("role", "")
 
     # --- Tool result turns (always stay on Desktop where the tool call originated) ---
@@ -402,7 +453,7 @@ def _classify_request(messages: list) -> str:
     # --- Agent Detection (Cline, Distillation system prompts) ---
     for m in messages:
         if m.get("role") == "system":
-            sys_content = str(m.get("content", "")).lower()
+            sys_content = _extract_message_text(m.get("content")).lower()
             if any(kw in sys_content for kw in ["you are cline", "distillation", "architect", "engineer"]):
                 return "desktop"
 
