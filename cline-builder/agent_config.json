@@ -1,12 +1,32 @@
 {
-    "_comment": "Multi-Agent Builder Pipeline Configuration",
+    "_comment": "Multi-Agent Builder Pipeline Configuration (Qwen4-35B-A3B via llama.cpp)",
     "_provider_help": "Each model can be a string (uses ollama_host + ollama provider) or an object: {model, provider, base_url, args?}. Providers: ollama, lmstudio, llamacpp",
     "models": {
-        "architect": "qwen3.8opt:latest",
-        "engineer": "qwen3.8opt:latest",
-        "test_engineer": "qwen3.8opt:latest",
-        "safety": "qwen3.8opt:latest",
-        "cline": "qwen3.8opt:latest"
+        "architect": {
+            "model": "~/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+            "provider": "llamacpp",
+            "base_url": "http://host.docker.internal:8080"
+        },
+        "engineer": {
+            "model": "~/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+            "provider": "llamacpp",
+            "base_url": "http://host.docker.internal:8080"
+        },
+        "test_engineer": {
+            "model": "~/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+            "provider": "llamacpp",
+            "base_url": "http://host.docker.internal:8080"
+        },
+        "safety": {
+            "model": "~/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+            "provider": "llamacpp",
+            "base_url": "http://host.docker.internal:8080"
+        },
+        "cline": {
+            "model": "~/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+            "provider": "llamacpp",
+            "base_url": "http://host.docker.internal:8080"
+        }
     },
     "ollama_host": "http://host.docker.internal:11434",
     "context_window": 65536,

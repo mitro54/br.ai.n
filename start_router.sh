@@ -47,11 +47,14 @@ pkill -f "python3 router.py" > /dev/null 2>&1 || true
 fuser -k 8001/tcp > /dev/null 2>&1 || true
 sleep 2
 
-if [ -d "router-env" ]; then
+if [ -d ".venv" ]; then
+    nohup ./.venv/bin/python3 router.py > router.log 2>&1 < /dev/null &
+    echo "✅ Router running (PID: $!, see router.log)"
+elif [ -d "router-env" ]; then
     nohup ./router-env/bin/python3 router.py > router.log 2>&1 < /dev/null &
     echo "✅ Router running (PID: $!, see router.log)"
 else
-    echo "❌ router-env not found. Run setup_pi.sh first."
+    echo "❌ Python environment not found. Run 'uv sync' or setup_pi.sh first."
     exit 1
 fi
 

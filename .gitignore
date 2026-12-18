@@ -1,9 +1,11 @@
-# Python
+# Python & Tooling Caches
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 .Python
+.ruff_cache/
+.pytest_cache/
 env/
 build/
 develop-eggs/
@@ -28,8 +30,9 @@ venv/
 comfy-env/
 gatekeeper-env/
 
-# Environment secrets
+# Environment secrets & runtime caches
 .env
+.desktop_models_cache.json
 
 # External Tools
 ComfyUI/
@@ -47,14 +50,18 @@ searxng/settings.yml
 .DS_Store
 Thumbs.db
 
-# Large files / Workflows
+# Large files / Workflows / Model Weights
 workflow_api.json
+*.gguf
+*.gguf_file
 
 # Conversations files
 /conversations/*
 
 # Multi-Agent Builder Pipeline
 .clinerules
+.cline_logs/
+.cline_context/
 .distill_*
 .build_conversation.json
 .build_log_iter_*.txt

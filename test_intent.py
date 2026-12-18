@@ -12,7 +12,7 @@ async def test_prompts():
             payload = {
                 "model": ROUTER_MODEL,
                 "messages": [
-                    {"role": "system", "content": "Classify the user intent into exactly one category: FAST (greetings, simple questions), GLM (reasoning, logic, brief history), EXPERT (coding, complex math, multi-step logic), or IMAGE (visual generation). Reply with ONLY the category name."},
+                    {"role": "system", "content": "Classify the user intent into exactly one category: FAST (greetings, simple questions), EXPERT (coding, complex math, multi-step logic), or IMAGE (visual generation). Reply with ONLY the category name."},
                     {"role": "user", "content": prompt}
                 ],
                 "stream": False,

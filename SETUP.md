@@ -146,27 +146,24 @@ docker compose up -d
 
 ## Phase 4: Image Generation Engine (ComfyUI)
 
-1. **Environment:** Create a dedicated Python virtual environment natively in WSL2 to isolate dependencies and prevent pip conflicts.
+1. **Environment:** Create a dedicated Python virtual environment natively in WSL2 using `uv` to isolate dependencies and prevent conflicts.
 ```bash
-python3 -m venv comfy-env
-source comfy-env/bin/activate
-
+uv venv comfy-env
 ```
 
 
 2. **Installation:** Clone ComfyUI and install requirements, ensuring PyTorch with CUDA support is installed.
 ```bash
-git clone [https://github.com/comfyanonymous/ComfyUI.git](https://github.com/comfyanonymous/ComfyUI.git)
+git clone https://github.com/comfyanonymous/ComfyUI.git
 cd ComfyUI
-pip install torch torchvision torchaudio --extra-index-url [https://download.pytorch.org/whl/cu121](https://download.pytorch.org/whl/cu121)
-pip install -r requirements.txt
-
+uv pip install --python ../comfy-env/bin/python3 torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu132 --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match
+uv pip install --python ../comfy-env/bin/python3 -r requirements.txt
 ```
 
 
-3. **Configuration & Launch:** Launch ComfyUI with appropriate memory settings for your GPU. For a 24GB+ card (RTX 3090/4090/5090), `--normalvram` is recommended:
+3. **Configuration & Launch:** Launch ComfyUI (default dynamic VRAM management is recommended for 24GB+ cards like RTX 3090/4090/5090):
 ```bash
-python main.py --normalvram --listen 0.0.0.0
+python main.py --listen 0.0.0.0
 ```
 
 4. **Export API Workflow:** Open the ComfyUI web interface (`http://localhost:8188`), build your favorite workflow, and click **"Save (API Format)"**. Save this as `workflow_api.json` in your project root.
@@ -419,15 +416,11 @@ jobs:
   test-proxy:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.11'
+    - uses: actions/checkout@v7
+    - name: Set up uv
+      uses: astral-sh/setup-uv@v10.4.2
     - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install ruff fastapi uvicorn httpx
+      run: uv sync --frozen
     - name: Lint with Ruff
-      run: ruff check .
+      run: uv run ruff check .
 ```

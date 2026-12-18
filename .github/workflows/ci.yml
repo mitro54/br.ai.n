@@ -5,16 +5,16 @@ jobs:
   test-proxy:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.11'
+    - uses: actions/checkout@v7
+    - name: Set up uv
+      uses: astral-sh/setup-uv@v10.4.2
     - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install ruff fastapi uvicorn httpx
+      run: uv sync --frozen
     - name: Lint with Ruff
-      run: ruff check .
-    - name: Run Mover & Extractor Tests
-      run: python test_advanced_mover.py
+      run: uv run ruff check .
+    - name: Run Unit Tests
+      run: |
+        uv run python test_advanced_mover.py
+        uv run python test_context_compactor.py
+        uv run python test_model_registry.py
+        uv run python test_router.py

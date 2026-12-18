@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+import context_compactor
 import mover
 
 # Configure logging
@@ -21,28 +23,71 @@ logger = logging.getLogger("Bob-Orchestrator")
 # --- STRICT MODEL CONFIG ---
 # Each model role is a dict: model name, provider type, and API base URL.
 # Supported providers: "ollama", "lmstudio", "llamacpp"
+_DEFAULT_QWEN4_MODEL = os.path.expanduser(
+    "~/models/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+)
+
+# llama.cpp managed process settings (only used when provider is "llamacpp")
+_LOCAL_LLAMA_SERVER = os.path.expanduser("~/llama.cpp/build/bin/llama-server")
+LLAMACPP_BINARY = (
+    os.getenv("LLAMACPP_BINARY")
+    or (_LOCAL_LLAMA_SERVER if os.path.isfile(_LOCAL_LLAMA_SERVER) else None)
+    or shutil.which("llama-server")
+    or "/usr/local/bin/llama-server"
+)
+LLAMACPP_DEFAULT_ARGS = [
+    "--cache-type-k", "q8_0",
+    "--cache-type-v", "q8_0",
+    "--flash-attn", "on",
+    "--no-mmproj",
+    "--load-mode", "mmap",
+    "--lazy-mode", "on",
+    "-ot", "per_layer_token_embd=CPU",
+    "--spec-type", "draft-mtp",
+    "--spec-draft-n-max", "2",
+    "--temp", "1.0",
+    "--top-p", "0.95",
+    "--top-k", "20",
+    "--min-p", "0.0",
+    "--repeat-penalty", "1.0",
+    "--presence-penalty", "0.0",
+    "--reasoning-budget", "16384",
+    "--reasoning-budget-message", "I have planned enough. Now I will stop thinking and write the complete, working solution.",
+    "--no-reasoning-preserve",
+    "--alias", "Qwen4-35B-A3B",
+]
+
+MODELS_CONFIG_PATH = os.getenv(
+    "MODELS_CONFIG_PATH",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "models.json"),
+)
+
+_EXPERT_PROVIDER = os.getenv("EXPERT_PROVIDER", "llamacpp")
 EXPERT_CONFIG = {
-    "model": "qwen3.8opt:latest",
-    "provider": "ollama",
-    "base_url": "http://localhost:11434",
+    "model": os.getenv(
+        "EXPERT_MODEL",
+        _DEFAULT_QWEN4_MODEL if _EXPERT_PROVIDER == "llamacpp" else "qwen3.8opt:latest",
+    ),
+    "provider": _EXPERT_PROVIDER,
+    "base_url": os.getenv(
+        "LLAMACPP_URL" if _EXPERT_PROVIDER == "llamacpp" else "OLLAMA_URL",
+        "http://localhost:8080" if _EXPERT_PROVIDER == "llamacpp" else "http://localhost:11434",
+    ),
+    **({"args": LLAMACPP_DEFAULT_ARGS} if _EXPERT_PROVIDER == "llamacpp" else {}),
 }
 ROUTER_CONFIG = {
-    "model": "qwen2.5:1.5b",
+    "model": os.getenv("ROUTER_MODEL", "qwen2.5:1.5b"),
     "provider": "ollama",
-    "base_url": "http://localhost:11434",
+    "base_url": os.getenv("OLLAMA_URL", "http://localhost:11434"),
 }
 
 # Shorthand names (derived from config, used in routing logic throughout)
 EXPERT_MODEL = EXPERT_CONFIG["model"]
 ROUTER_MODEL = ROUTER_CONFIG["model"]
-DEFAULT_EXPERT_MODEL = "qwen3.8opt:latest" # Keep this as default, if you know what youre doing, you can change it with the PARAMS_GENERAL/PARAMS_CODING
-
-# llama.cpp managed process settings (only used when provider is "llamacpp")
-LLAMACPP_BINARY = "/home/mv/llama.cpp/build/bin/llama-server"  # Path to llama-server binary
-LLAMACPP_DEFAULT_ARGS = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]  # Extra CLI args (KV Quant enabled)
+DEFAULT_EXPERT_MODEL = "qwen3.8opt:latest"  # Legacy Qwen 3.8 custom sampling profile; Qwen 4 uses native defaults
 
 COMFYUI_URL = "http://localhost:8188"
-EXPERT_CTX = 65536    # Context for the expert model (65k)
+EXPERT_CTX = 102400   # Context for the expert model (100k @ q8_0 KV fits cleanly in 24GB VRAM)
 DISTILL_CTX = 65536   # Context for the distillation engine (65k)
 CLINE_CTX = 65536     # Context for the Cline agent (65k)
 
@@ -76,14 +121,166 @@ PARAMS_CODING = {
 # =============================================================================
 # PROVIDER MANAGEMENT
 # =============================================================================
-# Tracks managed llama-server subprocesses keyed by model name.
+# Tracks managed llama-server subprocesses and launch commands keyed by model name.
 _managed_processes: dict[str, subprocess.Popen] = {}
+_managed_cmds: dict[str, list[str]] = {}
 # Locks to prevent multiple concurrent startups of the same llama-server.
 _llamacpp_locks: dict[str, asyncio.Lock] = {}
 # Events to signal when a llama-server is healthy and ready for requests.
 _llamacpp_ready_events: dict[str, asyncio.Event] = {}
 # Debounce timer for !build commands to prevent duplicate triggers from client retries.
 _last_build_trigger_time = 0.0
+
+
+def _expand_config_paths(cfg: dict) -> dict:
+    """Return a copy of a model config with `~` expanded in model and CLI args."""
+    expanded = dict(cfg)
+    model = expanded.get("model", "")
+    if isinstance(model, str) and model.startswith("~"):
+        expanded["model"] = os.path.expanduser(model)
+    if "args" in expanded and isinstance(expanded["args"], list):
+        expanded["args"] = [
+            os.path.expanduser(a) if isinstance(a, str) and a.startswith("~") else a
+            for a in expanded["args"]
+        ]
+    return expanded
+
+
+def _load_models_registry() -> dict:
+    """Load models.json live so dropdown presets can be updated without restarting."""
+    if not os.path.isfile(MODELS_CONFIG_PATH):
+        return {"presets": {}, "auto_discover_ollama": True, "auto_discover_gguf_dir": "~/models"}
+    try:
+        with open(MODELS_CONFIG_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError) as e:
+        logger.warning(f"Failed to load {MODELS_CONFIG_PATH}: {e}")
+    return {"presets": {}, "auto_discover_ollama": True, "auto_discover_gguf_dir": "~/models"}
+
+
+def _get_default_expert_config() -> dict:
+    """Return Bob's default expert config (from models.json default_expert or EXPERT_CONFIG)."""
+    registry = _load_models_registry()
+    default_name = registry.get("default_expert")
+    presets = registry.get("presets", {})
+    if default_name and default_name in presets and not os.getenv("EXPERT_MODEL") and not os.getenv("EXPERT_PROVIDER"):
+        return _expand_config_paths(presets[default_name])
+    return _expand_config_paths(EXPERT_CONFIG)
+
+
+def _discover_local_ggufs(registry: dict) -> dict[str, dict]:
+    """Discover standalone local GGUF models not already covered by a preset."""
+    gguf_dir = os.path.expanduser(registry.get("auto_discover_gguf_dir", "~/models"))
+    if not os.path.isdir(gguf_dir):
+        return {}
+
+    preset_paths = {
+        os.path.abspath(os.path.expanduser(cfg.get("model", "")))
+        for cfg in registry.get("presets", {}).values()
+        if isinstance(cfg, dict) and cfg.get("model")
+    }
+
+    discovered: dict[str, dict] = {}
+    for root, _dirs, files in os.walk(gguf_dir):
+        for fname in sorted(files):
+            lower = fname.lower()
+            if not lower.endswith(".gguf"):
+                continue
+            if any(skip in lower for skip in ("mmproj", "engram", "mtp-")):
+                continue
+            # Skip split shards after 00001
+            if re.search(r"-0000[2-9]-of-|-000[1-9]\d-of-", lower):
+                continue
+            full_path = os.path.abspath(os.path.join(root, fname))
+            if full_path in preset_paths:
+                continue
+            clean_name = re.sub(r"-00001-of-\d+", "", fname[:-5])
+            label = f"GGUF: {clean_name}"
+            discovered[label] = {
+                "model": full_path,
+                "provider": "llamacpp",
+                "base_url": os.getenv("LLAMACPP_URL", "http://localhost:8080"),
+                "ctx_size": EXPERT_CTX,
+                "args": [
+                    "--cache-type-k", "q8_0",
+                    "--cache-type-v", "q8_0",
+                    "--flash-attn", "on",
+                    "--no-mmproj",
+                    "--load-mode", "mmap",
+                ],
+            }
+    return discovered
+
+
+async def _discover_ollama_models(registry: dict) -> list[dict]:
+    """Fetch installed Ollama chat models (skipping embedding-only models)."""
+    if not registry.get("auto_discover_ollama", True) or http_client is None:
+        return []
+    ollama_url = _get_base_url(ROUTER_CONFIG)
+    try:
+        resp = await http_client.get(f"{ollama_url}/api/tags", timeout=3.0)
+        if resp.status_code != 200:
+            return []
+        raw_models = resp.json().get("models", [])
+        results = []
+        for m in raw_models:
+            name = m.get("name", "")
+            if not name or any(skip in name.lower() for skip in ("embed", "bge-", "mxbai-")):
+                continue
+            results.append(m)
+        return results
+    except (httpx.HTTPError, OSError, ValueError):
+        return []
+
+
+def _is_bob_auto(model_name: str) -> bool:
+    """True when the request targets Bob's auto-routed persona rather than a specific model."""
+    normalized = (model_name or "").strip().lower()
+    return normalized in ("", "bob", "bob:latest")
+
+
+async def _resolve_dropdown_model(requested_model: str) -> dict:
+    """Resolve an Open WebUI dropdown selection into a provider config dict."""
+    registry = _load_models_registry()
+    presets = registry.get("presets", {})
+    cleaned = requested_model.strip()
+    without_latest = cleaned[:-7] if cleaned.lower().endswith(":latest") else cleaned
+
+    # 1. Exact or :latest-stripped match against configured presets
+    for candidate in (cleaned, without_latest):
+        if candidate in presets:
+            return _expand_config_paths(presets[candidate])
+    # Case-insensitive preset match
+    for pname, pcfg in presets.items():
+        if pname.lower() in (cleaned.lower(), without_latest.lower()):
+            return _expand_config_paths(pcfg)
+
+    # 2. Match against auto-discovered local GGUFs
+    ggufs = _discover_local_ggufs(registry)
+    for candidate in (cleaned, without_latest):
+        if candidate in ggufs:
+            return _expand_config_paths(ggufs[candidate])
+
+    # 3. Direct filesystem path to a GGUF
+    expanded_path = os.path.expanduser(cleaned)
+    if expanded_path.lower().endswith(".gguf") and os.path.isfile(expanded_path):
+        return {
+            "model": expanded_path,
+            "provider": "llamacpp",
+            "base_url": os.getenv("LLAMACPP_URL", "http://localhost:8080"),
+            "ctx_size": EXPERT_CTX,
+            "args": LLAMACPP_DEFAULT_ARGS,
+        }
+
+    # 4. Fallback: Ollama model name (matches any installed Ollama model tag)
+    return {
+        "model": cleaned,
+        "provider": "ollama",
+        "base_url": _get_base_url(ROUTER_CONFIG),
+        "ctx_size": EXPERT_CTX,
+    }
 
 
 def _resolve_config(model_name: str) -> dict:
@@ -118,6 +315,86 @@ def _get_chat_url(config: dict, prefer_native: bool = False) -> str:
     return f"{base}/v1/chat/completions"
 
 
+def _normalize_messages_for_openai(messages: list[dict]) -> list[dict]:
+    """
+    Convert Ollama-native chat messages into strict OpenAI / llama-server format:
+    - Adds required `type: "function"`, `id`, and JSON-stringified `arguments` on `tool_calls`
+    - Attaches `tool_call_id` and string `content` on `role: "tool"` replies
+    - Maps Ollama `thinking` -> `reasoning_content` and `images` -> OpenAI `image_url` parts
+    """
+    normalized: list[dict] = []
+    pending_tc_ids: list[tuple[str, str]] = []
+
+    for msg_idx, raw in enumerate(messages):
+        m = dict(raw)
+        role = m.get("role", "")
+
+        # Map Ollama `thinking` -> OpenAI `reasoning_content`
+        if "thinking" in m:
+            thinking = m.pop("thinking")
+            if thinking and "reasoning_content" not in m:
+                m["reasoning_content"] = thinking
+
+        # Map Ollama `images` (list of base64 strings) -> OpenAI multimodal content list
+        if m.get("images"):
+            raw_images = m.pop("images")
+            text_part = m.get("content") or ""
+            parts: list[dict] = []
+            if isinstance(text_part, list):
+                parts.extend(text_part)
+            elif text_part:
+                parts.append({"type": "text", "text": str(text_part)})
+            for img in raw_images:
+                if isinstance(img, str) and img:
+                    url = img if img.startswith(("data:", "http://", "https://")) else f"data:image/jpeg;base64,{img}"
+                    parts.append({"type": "image_url", "image_url": {"url": url}})
+            m["content"] = parts
+
+        # Normalize assistant `tool_calls`
+        if m.get("tool_calls"):
+            fixed_tcs = []
+            for tc_idx, tc in enumerate(m["tool_calls"]):
+                if not isinstance(tc, dict):
+                    continue
+                fn = dict(tc.get("function") or {})
+                fn_name = fn.get("name", "")
+                args = fn.get("arguments", "{}")
+                if not isinstance(args, str):
+                    args = json.dumps(args, ensure_ascii=False)
+                tc_id = tc.get("id") or f"call_{msg_idx}_{tc_idx}"
+                fixed_tcs.append({
+                    "id": tc_id,
+                    "type": tc.get("type") or "function",
+                    "function": {"name": fn_name, "arguments": args},
+                })
+                pending_tc_ids.append((tc_id, fn_name))
+            m["tool_calls"] = fixed_tcs
+            if m.get("content") is None:
+                m["content"] = ""
+
+        # Normalize `tool` response messages
+        if role == "tool":
+            tool_name = m.pop("tool_name", None) or m.get("name")
+            if tool_name:
+                m["name"] = tool_name
+            if not m.get("tool_call_id"):
+                matched_id = None
+                for idx_p, (pid, pname) in enumerate(pending_tc_ids):
+                    if not tool_name or pname == tool_name:
+                        matched_id = pid
+                        pending_tc_ids.pop(idx_p)
+                        break
+                if matched_id is None and pending_tc_ids:
+                    matched_id = pending_tc_ids.pop(0)[0]
+                m["tool_call_id"] = matched_id or f"call_{msg_idx}_0"
+            content = m.get("content")
+            if not isinstance(content, str):
+                m["content"] = json.dumps(content, ensure_ascii=False) if content is not None else ""
+
+        normalized.append(m)
+    return normalized
+
+
 def _adapt_body(body: dict, config: dict) -> dict:
     """
     Adapt an Ollama-format request body for the target provider.
@@ -129,7 +406,7 @@ def _adapt_body(body: dict, config: dict) -> dict:
 
     adapted = {
         "model": body.get("model", config.get("model", "")),
-        "messages": body.get("messages", []),
+        "messages": _normalize_messages_for_openai(body.get("messages", [])),
         "stream": body.get("stream", True),
     }
 
@@ -144,44 +421,12 @@ def _adapt_body(body: dict, config: dict) -> dict:
 
     if "tools" in body:
         adapted["tools"] = body["tools"]
+    if "tool_choice" in body:
+        adapted["tool_choice"] = body["tool_choice"]
+    if adapted.get("stream"):
+        adapted["stream_options"] = {"include_usage": True}
 
     return adapted
-
-
-def _prune_messages(messages: list, max_chars: int = 90000) -> list:
-    """
-    In-place pruner that ensures the conversation remains below a safe threshold.
-    Preserves the system message (first) and the most recent turns (last 4).
-    """
-    if not messages or len(messages) <= 5:
-        return messages
-
-    total_chars = sum(len(str(m.get("content", ""))) for m in messages)
-    if total_chars <= max_chars:
-        return messages
-
-    logger.info(f"[Safety Monitor] Pruning context: {total_chars} chars > {max_chars} limit.")
-
-    # Keep system message and last 4 turns
-    system_msg = messages[0] if messages[0].get("role") == "system" else None
-    footer = messages[-4:]
-
-    # Prune from the middle (starting after system message)
-    middle = messages[1:-4] if system_msg else messages[:-4]
-
-    # Simple strategy: Keep removing oldest middle messages until under limit
-    while total_chars > max_chars and middle:
-        removed = middle.pop(0)
-        total_chars -= len(str(removed.get("content", "")))
-
-    new_messages = []
-    if system_msg:
-        new_messages.append(system_msg)
-    new_messages.extend(middle)
-    new_messages.extend(footer)
-
-    logger.info(f"[Safety Monitor] New context size: {sum(len(str(m.get('content', ''))) for m in new_messages)} chars.")
-    return new_messages
 
 
 def _docker_to_host_url(url: str) -> str:
@@ -221,6 +466,7 @@ async def _provider_load(config: dict):
 
 async def _start_llamacpp_server(config: dict):
     """Start a managed llama-server process and wait for readiness."""
+    config = _expand_config_paths(config)
     model = config.get("model", "")
     if not model:
         return
@@ -235,29 +481,14 @@ async def _start_llamacpp_server(config: dict):
     ready_event = _llamacpp_ready_events[model]
 
     async with _llamacpp_locks[model]:
-        # Check if already running or starting
-        if model in _managed_processes:
-            proc = _managed_processes[model]
-            if proc.poll() is None:
-                # Still alive. Is it ready?
-                if ready_event.is_set():
-                    logger.info(f"llama.cpp: {model} is already running and ready.")
-                    return
-                else:
-                    logger.info(f"llama.cpp: {model} is already starting. Waiting for readiness...")
-            else:
-                logger.info(f"llama.cpp: Previous process for {model} died. Restarting...")
-                del _managed_processes[model]
-                ready_event.clear()
-
-        # Parse config for startup
-        base_url = config.get("base_url", "http://localhost:8081")
-        extra_args = list(config.get("args", LLAMACPP_DEFAULT_ARGS))
+        # Parse config for startup first so we can detect flag/preset changes
+        base_url = config.get("base_url", "http://localhost:8080")
+        extra_args = list(config.get("args") or LLAMACPP_DEFAULT_ARGS)
         binary = config.get("binary_path", LLAMACPP_BINARY)
 
         # Parse host/port from base_url
         parsed = urlparse(base_url)
-        port = str(parsed.port or 8081)
+        port = str(parsed.port or 8080)
         # Force bind to 0.0.0.0 so Docker containers (like cline-builder) can connect
         # via host.docker.internal, otherwise 127.0.0.1 blocks them.
         host = "0.0.0.0"
@@ -265,34 +496,54 @@ async def _start_llamacpp_server(config: dict):
         # Context window: use config override, or fall back to EXPERT_CTX
         ctx_size = str(config.get("ctx_size", EXPERT_CTX))
 
-        # Context rotation: llama-server natively supports sliding window truncation
-        # Set to 0.7 to give massive breathing room and reduce rotation frequency.
-        # Disable similarity matching to force linear slot persistence.
-        truncate_args = [
-            "--chat-truncate",
-            "--chat-truncate-max-keep", "0.7",
+        # Upstream llama-server flags: keep prompt cache similarity high and Jinja enabled.
+        # Context overflow & rolling summarization are handled upstream by context_compactor.py.
+        server_args = [
+            "--jinja",
             "--slot-prompt-similarity", "0.95",
             "--batch-size", "1024",
-            "--ubatch-size", "1024"
+            "--ubatch-size", "1024",
         ]
 
         # Build command: detect HuggingFace repo vs local path
         if "/" in model and not os.path.exists(model):
-            cmd = [binary, "-hf", model, "--host", host, "--port", port, "-c", ctx_size, "-np", "1"] + truncate_args + extra_args
+            cmd = [binary, "-hf", model, "--host", host, "--port", port, "-c", ctx_size, "-np", "1"] + server_args + extra_args
         else:
-            cmd = [binary, "-m", model, "--host", host, "--port", port, "-c", ctx_size, "-np", "1"] + truncate_args + extra_args
+            cmd = [binary, "-m", model, "--host", host, "--port", port, "-c", ctx_size, "-np", "1"] + server_args + extra_args
+
+        # Stop any OTHER running llama-server (or restart this one if its CLI flags changed)
+        for other_model in list(_managed_processes.keys()):
+            if other_model != model:
+                logger.info(f"llama.cpp: Stopping {other_model} to make room for {model}.")
+                await _stop_llamacpp_server({"model": other_model})
+
+        # Check if already running or starting with the SAME command
+        if model in _managed_processes:
+            proc = _managed_processes[model]
+            same_cmd = _managed_cmds.get(model) == cmd
+            if proc.poll() is None and same_cmd:
+                if ready_event.is_set():
+                    logger.info(f"llama.cpp: {model} is already running and ready.")
+                    return
+                logger.info(f"llama.cpp: {model} is already starting. Waiting for readiness...")
+            else:
+                reason = "config changed" if proc.poll() is None else "previous process died"
+                logger.info(f"llama.cpp: Restarting {model} ({reason})...")
+                await _stop_llamacpp_server({"model": model})
+                ready_event.clear()
 
         if model not in _managed_processes:
             logger.info(f"llama.cpp: Starting: {' '.join(cmd)}")
             ready_event.clear()
 
-            # Force Flash Attention ON to save VRAM and improve speed at 128k context
             env = os.environ.copy()
-            env["LLAMA_ARG_FLASH_ATTN"] = "on"
+            if "--flash-attn" not in cmd and "-fa" not in cmd:
+                env["LLAMA_ARG_FLASH_ATTN"] = "on"
 
             log_file = open("llama-server.log", "a")  # noqa: ASYNC230, SIM115
             proc = subprocess.Popen(cmd, env=env, stdout=log_file, stderr=subprocess.STDOUT)  # noqa: ASYNC220
             _managed_processes[model] = proc
+            _managed_cmds[model] = cmd
 
             # Start background health-check task
             asyncio.create_task(_poll_llamacpp_health(model, base_url, ready_event))
@@ -302,7 +553,7 @@ async def _start_llamacpp_server(config: dict):
     try:
         await asyncio.wait_for(ready_event.wait(), timeout=120.0)
         logger.info(f"llama.cpp: {model} is confirmed ready.")
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.error(f"llama.cpp: Timeout waiting for {model} readiness.")
         raise TimeoutError(f"Model startup timed out: {model}") from None
 
@@ -345,6 +596,9 @@ async def _stop_llamacpp_server(config: dict):
                 proc.wait(timeout=5)
             logger.info(f"llama.cpp: Stopped {model}")
         del _managed_processes[model]
+    _managed_cmds.pop(model, None)
+    if model in _llamacpp_ready_events:
+        _llamacpp_ready_events[model].clear()
 
 
 # --- LIFESPAN ---
@@ -499,13 +753,81 @@ async def sweep_vram_for_expert():
         logger.info("Sweeping VRAM for Expert model load.")
         await verified_unload(ROUTER_MODEL)
 
+
+async def sweep_vram_for_target(target_config: dict):
+    """
+    Ensure conflicting models from other providers or previous dropdown selections
+    are unloaded before loading `target_config`, preventing 24GB VRAM overflow.
+    """
+    target_provider = target_config.get("provider", "ollama")
+    target_model = target_config.get("model", "")
+
+    # 1. If switching away from llama.cpp, stop all managed llama-server processes
+    if target_provider != "llamacpp":
+        for m_name in list(_managed_processes.keys()):
+            logger.info(f"VRAM Swap: Stopping llama-server ({m_name}) before loading {target_model}.")
+            await _stop_llamacpp_server({"model": m_name})
+
+    # 2. Unload any loaded Ollama models that don't match the target
+    ollama_url = _get_base_url(ROUTER_CONFIG)
+    try:
+        resp = await http_client.get(f"{ollama_url}/api/ps", timeout=3.0)
+        if resp.status_code == 200:
+            for item in resp.json().get("models", []):
+                loaded_name = item.get("name", "")
+                if not loaded_name:
+                    continue
+                if target_provider == "ollama" and (
+                    loaded_name == target_model or loaded_name.split(":")[0] == target_model.split(":")[0]
+                ):
+                    continue
+                logger.info(f"VRAM Swap: Unloading Ollama model {loaded_name} before loading {target_model}.")
+                await verified_unload(loaded_name)
+    except (httpx.HTTPError, OSError, ValueError):
+        pass
+
+    # 3. Free idle ComfyUI VRAM (fast fail if ComfyUI isn't running)
+    if await _is_comfy_reachable() and not await is_comfy_active():
+        await free_comfyui()
+
+async def unload_all_llms_for_comfyui():
+    """
+    Immediately unload all LLM experts (both managed llama-server and Ollama models)
+    so ComfyUI / Flux.2 has a clean 24GB VRAM budget before image generation starts.
+    """
+    global expert_warm_until
+    expert_warm_until = 0
+
+    for m_name in list(_managed_processes.keys()):
+        logger.info(f"Image Gen VRAM Guard: Stopping llama-server ({m_name}) for ComfyUI.")
+        await _stop_llamacpp_server({"model": m_name})
+
+    ollama_url = _get_base_url(ROUTER_CONFIG)
+    try:
+        resp = await http_client.get(f"{ollama_url}/api/ps", timeout=3.0)
+        if resp.status_code == 200:
+            for item in resp.json().get("models", []):
+                loaded_name = item.get("name", "")
+                if loaded_name:
+                    logger.info(f"Image Gen VRAM Guard: Unloading Ollama model {loaded_name} for ComfyUI.")
+                    await verified_unload(loaded_name)
+    except (httpx.HTTPError, OSError, ValueError):
+        pass
+
+
+def _is_image_tool_call_name(name: str) -> bool:
+    """Detect Open WebUI / agent image generation or editing tool calls."""
+    lower = (name or "").lower()
+    return any(kw in lower for kw in ("generate_image", "image_gen", "create_image", "edit_image", "comfy"))
+
+
 async def free_comfyui():
     """Immediately signals ComfyUI to clear models and release system/video memory."""
     try:
         await http_client.post(
             f"{COMFYUI_URL}/free",
             json={"unload_models": True, "free_memory": True},
-            timeout=3.0
+            timeout=httpx.Timeout(2.0, connect=0.3),
         )
     except (httpx.HTTPError, OSError):
         pass
@@ -524,14 +846,12 @@ async def periodic_cleanup():
                 logger.info("Periodic idle cleanup triggered.")
                 await free_comfyui()
 
-                # Auto-unload llama-server when expert warm period expires
+                # Auto-unload any idle llama-server when expert warm period expires
                 if not vram_locked and time.time() > expert_warm_until:
-                    expert_config = _resolve_config(EXPERT_MODEL)
-                    if expert_config.get("provider") == "llamacpp" and EXPERT_MODEL in _managed_processes:
-                        proc = _managed_processes[EXPERT_MODEL]
+                    for m_name, proc in list(_managed_processes.items()):
                         if proc.poll() is None:
-                            logger.info(f"Expert warm period expired. Auto-stopping llama-server for {EXPERT_MODEL}.")
-                            await _stop_llamacpp_server(expert_config)
+                            logger.info(f"Expert warm period expired. Auto-stopping llama-server for {m_name}.")
+                            await _stop_llamacpp_server({"model": m_name})
         except asyncio.CancelledError:
             break
         except Exception as e:  # noqa: BLE001
@@ -539,10 +859,19 @@ async def periodic_cleanup():
             await asyncio.sleep(60)  # Wait before retry on error
 
 
+async def _is_comfy_reachable() -> bool:
+    """Fast check whether ComfyUI is listening locally so we never block 5s when it's stopped."""
+    try:
+        resp = await http_client.get(f"{COMFYUI_URL}/queue", timeout=httpx.Timeout(0.5, connect=0.25))
+        return resp.status_code == 200
+    except (httpx.HTTPError, OSError):
+        return False
+
+
 async def is_comfy_active() -> bool:
     """Checks the ComfyUI queue for active or pending generation jobs."""
     try:
-        resp = await http_client.get(f"{COMFYUI_URL}/queue", timeout=2.0)
+        resp = await http_client.get(f"{COMFYUI_URL}/queue", timeout=httpx.Timeout(1.0, connect=0.25))
         if resp.status_code == 200:
             data = resp.json()
             return len(data.get("queue_running", [])) > 0 or len(data.get("queue_pending", [])) > 0
@@ -639,20 +968,35 @@ async def analyze_request(messages: list) -> dict:
 
 async def stream_proxy(url: str, body: dict, lock: asyncio.Lock,
                        is_native: bool = False, backend_is_ollama: bool = True,
-                       request_headers: dict | None = None):
+                       request_headers: dict | None = None,
+                       response_model: str = "Bob",
+                       enable_scrubber: bool = False):
     """
     Proxies a streaming response from the backend AI model while managing VRAM locks.
     Handles format translation between Ollama and OpenAI-compatible backends/clients.
     
     Args:
-        is_native: True if the CLIENT expects Ollama-native format.
+        is_native: True if the CLIENT expects Ollama-native format (/api/chat).
         backend_is_ollama: True if the BACKEND sends Ollama-native format.
         request_headers: Headers from the initial request (for X-No-Scrub).
+        response_model: Model name stamped onto outgoing stream chunks.
+        enable_scrubber: Enable Cline XML tool-tag scrubber (off for normal chat so
+                         code blocks, generics, and HTML stream verbatim).
     """
     if request_headers is None:
         request_headers = {}
     lock_released = False
     turn_throughput = 0  # Character counter to detect infinite reasoning loops
+    sent_done = False
+    has_client_tools = bool(body.get("tools"))
+
+    # Native /api/chat translation state (buffered until [DONE] so timings & tool_calls are complete)
+    accumulated_tool_calls: dict[int, dict] = {}
+    captured_timings: dict = {}
+    captured_usage: dict = {}
+    pending_finish_reason: str | None = None
+    total_content_chars = 0
+    total_reasoning_chars = 0
 
     def _release():
         nonlocal lock_released
@@ -662,6 +1006,89 @@ async def stream_proxy(url: str, body: dict, lock: asyncio.Lock,
                 lock.release()
             except RuntimeError:
                 pass
+
+    def _build_native_done_chunk(content_text: str = "") -> dict:
+        chunk: dict = {
+            "model": response_model,
+            "message": {"role": "assistant", "content": content_text},
+            "done": True,
+            "done_reason": pending_finish_reason or "stop",
+        }
+        prompt_n = captured_timings.get("prompt_n")
+        if prompt_n is None:
+            prompt_n = captured_usage.get("prompt_tokens")
+        pred_n = captured_timings.get("predicted_n")
+        if pred_n is None:
+            pred_n = captured_usage.get("completion_tokens")
+        prompt_ms = captured_timings.get("prompt_ms")
+        pred_ms = captured_timings.get("predicted_ms")
+
+        if prompt_n is not None:
+            chunk["prompt_eval_count"] = int(prompt_n)
+        if prompt_ms is not None:
+            chunk["prompt_eval_duration"] = max(1, int(float(prompt_ms) * 1_000_000))
+        if pred_n is not None:
+            chunk["eval_count"] = int(pred_n)
+        if pred_ms is not None:
+            chunk["eval_duration"] = max(1, int(float(pred_ms) * 1_000_000))
+        if prompt_ms is not None or pred_ms is not None:
+            total_ms = float(prompt_ms or 0.0) + float(pred_ms or 0.0)
+            chunk["total_duration"] = max(1, int(total_ms * 1_000_000))
+        return chunk
+
+    def _build_native_tool_call_chunks() -> list[dict]:
+        """Translate accumulated OpenAI streamed tool_calls for Ollama native clients."""
+        if not accumulated_tool_calls:
+            return []
+        if has_client_tools:
+            ollama_tcs = []
+            for idx in sorted(accumulated_tool_calls):
+                tc = accumulated_tool_calls[idx]
+                raw_args = tc.get("arguments", "")
+                try:
+                    parsed_args = json.loads(raw_args) if raw_args else {}
+                except json.JSONDecodeError:
+                    parsed_args = {"raw": raw_args}
+                ollama_tcs.append({
+                    "id": tc.get("id") or f"call_{idx}",
+                    "type": "function",
+                    "index": idx,
+                    "function": {
+                        "name": tc.get("name", ""),
+                        "arguments": parsed_args,
+                    },
+                })
+            return [{
+                "model": response_model,
+                "message": {"role": "assistant", "content": "", "tool_calls": ollama_tcs},
+                "done": False,
+            }]
+        # Fallback if model emitted tool_calls even though no tools were requested:
+        # surface the payload cleanly as visible content so generated code never vanishes!
+        rendered_parts = []
+        for idx in sorted(accumulated_tool_calls):
+            tc = accumulated_tool_calls[idx]
+            name = tc.get("name", "output")
+            raw_args = tc.get("arguments", "")
+            try:
+                parsed = json.loads(raw_args) if raw_args else {}
+                if isinstance(parsed, dict):
+                    code_val = parsed.get("content") or parsed.get("code") or parsed.get("html") or parsed.get("source")
+                    if isinstance(code_val, str) and code_val.strip():
+                        lang = parsed.get("language") or ("html" if "<html" in code_val.lower() or "<!doctype" in code_val.lower() else "")
+                        rendered_parts.append(f"```{lang}\n{code_val}\n```")
+                        continue
+            except json.JSONDecodeError:
+                pass
+            if raw_args:
+                rendered_parts.append(f"```json\n// {name}\n{raw_args}\n```")
+        if rendered_parts:
+            return [{
+                "model": response_model,
+                "message": {"role": "assistant", "content": "\n\n" + "\n\n".join(rendered_parts)},
+                "done": False,
+            }]
+        return []
 
     # Backend sends native Ollama line-JSON only when both backend is Ollama AND
     # the URL targets /api/chat (indicated by the client requesting native format).
@@ -676,9 +1103,9 @@ async def stream_proxy(url: str, body: dict, lock: asyncio.Lock,
                 error_msg = error_body[:200].strip() or "Backend unavailable"
                 logger.error(f"Backend error ({resp.status_code}): {error_body[:500]}")
                 if is_native:
-                    yield f'{json.dumps({"model": "Bob", "message": {"role": "assistant", "content": f"⚠️ {error_msg}"}, "done": True})}\n'.encode()
+                    yield f'{json.dumps({"model": response_model, "message": {"role": "assistant", "content": f"⚠️ {error_msg}"}, "done": True})}\n'.encode()
                 else:
-                    err_chunk = {"id": "chatcmpl-Bob", "object": "chat.completion.chunk", "model": "Bob",
+                    err_chunk = {"id": "chatcmpl-Bob", "object": "chat.completion.chunk", "model": response_model,
                                   "choices": [{"index": 0, "delta": {"content": f"⚠️ {error_msg}"}, "finish_reason": "stop"}]}
                     yield f"data: {json.dumps(err_chunk)}\n\n".encode()
                     yield b"data: [DONE]\n\n"
@@ -686,19 +1113,19 @@ async def stream_proxy(url: str, body: dict, lock: asyncio.Lock,
 
             line_iter = resp.aiter_lines().__aiter__()
 
-            # Check if scrubbing is disabled via header
-            scrub_disabled = request_headers.get("X-No-Scrub", "false").lower() == "true"
+            # Only run the Cline XML scrubber when explicitly enabled AND not disabled by header
+            scrub_disabled = (not enable_scrubber) or (request_headers.get("X-No-Scrub", "false").lower() == "true")
 
             # Non-destructive heartbeat logic
             next_line_task = asyncio.create_task(line_iter.__anext__())
 
-            # Syntax Scrubber state
+            # Syntax Scrubber state (only active when enable_scrubber=True)
             content_buffer = ""
-            lookahead_buffer = "" # For split-chunk tag reconstruction
+            lookahead_buffer = ""  # For split-chunk tag reconstruction
             in_tool_tag = False
             in_progress_block = False
             active_tag_name = ""
-            seen_openers = set() # Track starting tags to prevent dangling closures
+            seen_openers = set()
 
             while True:
                 try:
@@ -710,8 +1137,9 @@ async def stream_proxy(url: str, body: dict, lock: asyncio.Lock,
                     )
 
                     if next_line_task not in done:
-                        # Timeout! Send keeping-alive pulse
-                        yield b": heartbeat\n\n"
+                        # Timeout! Send keeping-alive pulse (only valid in SSE mode; NDJSON ignores comments poorly)
+                        if not is_native:
+                            yield b": heartbeat\n\n"
                         continue
 
                     # Task is done, get the line
@@ -732,7 +1160,12 @@ async def stream_proxy(url: str, body: dict, lock: asyncio.Lock,
                     # Path 1: Ollama backend -> Native client (direct proxy)
                     try:
                         data = json.loads(line)
-                        data["model"] = "Bob"
+                        data["model"] = response_model
+                        msg_tcs = (data.get("message") or {}).get("tool_calls") or []
+                        if any(_is_image_tool_call_name((tc.get("function") or {}).get("name", "")) for tc in msg_tcs if isinstance(tc, dict)):
+                            await unload_all_llms_for_comfyui()
+                        if data.get("done"):
+                            sent_done = True
                         yield f"{json.dumps(data)}\n".encode()
                     except (json.JSONDecodeError, TypeError, KeyError):
                         yield f"{line}\n".encode()
@@ -741,171 +1174,223 @@ async def stream_proxy(url: str, body: dict, lock: asyncio.Lock,
                     if not line.startswith("data: "):
                         continue
                     if line == "data: [DONE]":
+                        # Flush any remaining buffered scrubber text BEFORE terminating the stream
+                        final_fix = lookahead_buffer
+                        lookahead_buffer = ""
+                        if in_tool_tag and active_tag_name:
+                            if content_buffer:
+                                final_fix += "\n\n" + content_buffer.replace("<task_progress>", "### Progress:\n").replace("</task_progress>", "")
+                                content_buffer = ""
+                            final_fix += f"</{active_tag_name}>"
+                            in_tool_tag = False
+                            active_tag_name = ""
+
+                        # If the model invoked an image-generation tool, evict Expert from VRAM
+                        # BEFORE Open WebUI forwards the job to ComfyUI.
+                        if any(_is_image_tool_call_name(tc.get("name", "")) for tc in accumulated_tool_calls.values()):
+                            await unload_all_llms_for_comfyui()
+
                         if is_native:
-                            yield f'{json.dumps({"model": "Bob", "message": {"role": "assistant", "content": ""}, "done": True})}\n'.encode()
+                            if not sent_done:
+                                tc_count = len(accumulated_tool_calls)
+                                for tc_chunk in _build_native_tool_call_chunks():
+                                    yield f"{json.dumps(tc_chunk)}\n".encode()
+                                accumulated_tool_calls.clear()
+                                sent_done = True
+                                logger.info(
+                                    f"[Stream] done: model={response_model} finish={pending_finish_reason} "
+                                    f"content={total_content_chars}c reasoning={total_reasoning_chars}c tool_calls={tc_count}"
+                                )
+                                yield f"{json.dumps(_build_native_done_chunk(final_fix))}\n".encode()
                         else:
+                            if final_fix:
+                                flush_chunk = {
+                                    "id": "chatcmpl-Bob",
+                                    "object": "chat.completion.chunk",
+                                    "model": response_model,
+                                    "choices": [{"index": 0, "delta": {"content": final_fix}, "finish_reason": None}],
+                                }
+                                yield f"data: {json.dumps(flush_chunk)}\n\n".encode()
                             yield b"data: [DONE]\n\n"
+                            sent_done = True
                         continue
+
                     try:
                         data = json.loads(line[6:])
+                    except (json.JSONDecodeError, TypeError):
+                        continue
 
-                        # VALIDATION: Discard chunks that don't have choices
-                        if not is_native and "choices" not in data and not line.endswith("[DONE]"):
-                            continue
+                    # Always capture timings & usage even on trailing `choices: []` chunks
+                    if isinstance(data.get("timings"), dict):
+                        captured_timings.update(data["timings"])
+                    if isinstance(data.get("usage"), dict):
+                        captured_usage.update(data["usage"])
 
-                        data["model"] = "Bob"
-                        if "id" in data:
-                            data["id"] = "chatcmpl-Bob"
-
-                        # Syntax Scrubber: Handle IQ4 'nested tag' hallucinations
-                        choices = data.get("choices", [])
-                        content = ""
-                        if choices:
-                            delta = choices[0].get("delta", {})
-                            content = delta.get("content", "")
-
-                            # Safety Monitor: 100k capacity for complex systems engineering.
-                            # We track this REGARDLESS of scrubbing status to protect Distillation passes.
-                            if content and not in_tool_tag:
-                                turn_throughput += len(content)
-                                if turn_throughput > 100000:
-                                    logger.error(f"[Safety Monitor] Analytical capacity exceeded ({turn_throughput} chars). Triggering stability protocol.")
-                                    # Inject closing tag if we are inside a tool call to prevent UI crash
-                                    closure = ""
-                                    if in_tool_tag and active_tag_name:
-                                        logger.warning(f"[Safety Monitor] Force-closing tag </{active_tag_name}> due to capacity limit.")
-                                        closure = f"</{active_tag_name}>\n\n[STABILITY MONITOR: Analytical capacity reached. Turn was terminated while '{active_tag_name}' was active. DO NOT re-read this file/data from the beginning. Use 'grep' or continue from line 1000+ if needed.]\n\n"
-
-                                    delta["content"] = content + closure + "[STABILITY PROTOCOL: Analytical reasoning capacity exceeded (100k). Forcing turn completion.]"
-
-                                    # Fragment Recovery: If server ends turn prematurely while tag is open
-                                    finish_reason = choices[0].get("finish_reason")
-                                    if (finish_reason == "length" or (is_native and data.get("done"))) and in_tool_tag and active_tag_name:
-                                        logger.warning(f"[Safety Monitor] Server-side cutoff detected. Force-closing </{active_tag_name}>.")
-                                        delta["content"] = (delta.get("content", "") or "") + f"</{active_tag_name}>\n\n[STABILITY PROTOCOL: Analytical capacity reached context limit. Session state preserved.]"
-                                        # Ensure finish_reason is still set correctly for UI
-                                        if not is_native:
-                                            data["choices"][0]["finish_reason"] = "length"
-                                        else:
-                                            data["done"] = True
-
-                                    if is_native:
-                                        native_chunk = {"model": "Bob", "message": delta, "done": data.get("done", False)}
-                                        yield f"{json.dumps(native_chunk)}\n".encode()
-                                    else:
-                                        yield f"data: {json.dumps(data)}\n\n".encode()
-                                    return
-
-                            if content and not scrub_disabled:
-                                # Look-Ahead Reconstruction: Handle tags split across chunks
-                                raw_content = lookahead_buffer + content
-                                lookahead_buffer = ""
-
-                                # If chunk ends with a partial tag, hold it for the next packet
-                                if "<" in raw_content and ">" not in raw_content[raw_content.rfind("<"):]:
-                                    split_idx = raw_content.rfind("<")
-                                    # Limit lookahead to avoid stalling on just a solitary '<'
-                                    if len(raw_content) - split_idx < 100:
-                                        lookahead_buffer = raw_content[split_idx:]
-                                        content = raw_content[:split_idx]
-                                        # IMPORTANT: Clear outgoing content so we don't send the partial tag yet
-                                        delta["content"] = content
-                                    else:
-                                        content = raw_content
-                                else:
-                                    content = raw_content
-
-                                # UNIVERSAL FIELD SCRUBBER: Sanitize all delta fields (content, reasoning_content, thought, etc.)
-                                scrub_targets = ["thinking", "thought", "thought_process", "read_file", "write_to_file", "execute_command"]
-                                for key, value in list(delta.items()):
-                                    if isinstance(value, str) and value:
-                                        # Track openers in this Turn/Request
-                                        for opener in re.findall(r'<\s*([a-zA-Z0-9_]+)\s*>', value):
-                                            seen_openers.add(opener.lower())
-
-                                        # Identify and strip dangling closures
-                                        closures = re.findall(r'</\s*([a-zA-Z0-9_]+)\s*>', value, re.IGNORECASE)
-                                        for closure in closures:
-                                            if closure.lower() not in seen_openers and closure.lower() in scrub_targets:
-                                                logger.warning(f"[Scrubber] Stripped dangling tag from delta['{key}']: </{closure}>")
-                                                value = re.sub(f'</\\s*{re.escape(closure)}\\s*>', "", value, flags=re.IGNORECASE)
-
-                                        delta[key] = value
-
-                                # Standard content extraction for tool-state tracking
-                                content = delta.get("content", "")
-
-                                if in_tool_tag:
-                                    if "<task_progress>" in content:
-                                        in_progress_block = True
-                                        content_buffer += content
-                                        delta["content"] = " "
-                                    elif "</task_progress>" in content:
-                                        in_progress_block = False
-                                        content_buffer += content
-                                        delta["content"] = " "
-                                    elif active_tag_name and f"</{active_tag_name}>" in content:
-                                        if content_buffer:
-                                            clean_progress = content_buffer.replace("<task_progress>", "### Progress:\n").replace("</task_progress>", "")
-                                            delta["content"] = content + "\n\n" + clean_progress
-                                            content_buffer = ""
-                                        else:
-                                            delta["content"] = content
-                                        in_tool_tag = False
-                                        active_tag_name = ""
-                                    elif in_progress_block:
-                                        content_buffer += content
-                                        delta["content"] = " "
-                                    else:
-                                        delta["content"] = content
-                                else:
-                                    tag_match = re.search(r'<([a-z0-9_]+)>', content)
-                                    if tag_match:
-                                        tag_name = tag_match.group(1)
-                                        if tag_name in ["read_file", "write_to_file", "search_files", "execute_command",
-                                                      "list_files", "list_dir", "grep_search", "read_browser_page",
-                                                      "replace_in_file", "insert_content", "ask_followup_question", "attempt_completion"]:
-                                            in_tool_tag = True
-                                            active_tag_name = tag_name
-                                            logger.info(f"[Scrubber] Detected tool call across window: <{tag_name}>.")
-                                    delta["content"] = content
-                            elif content and scrub_disabled:
-                                # Distillation path: Scrubber is off, but watchdog already tracked throughput above
-                                delta["content"] = content
-
-                        if is_native:
-                            # Path 2: OpenAI backend -> Native client (translate)
-                            token = delta.get("content", "")
-                            done = choices[0].get("finish_reason") is not None
-                            ollama_chunk = {
-                                "model": "Bob", "message": {"role": "assistant", "content": token}, "done": done
-                            }
-                            yield f"{json.dumps(ollama_chunk)}\n".encode()
-                        else:
-                            # Path 3: OpenAI backend -> OpenAI client (direct proxy)
+                    choices = data.get("choices") or []
+                    if not choices:
+                        # Forward usage/timings chunk cleanly for OpenAI SSE clients; native clients get it on [DONE]
+                        if not is_native and (data.get("usage") or data.get("timings")):
+                            data["model"] = response_model
                             yield f"data: {json.dumps(data)}\n\n".encode()
-                    except (json.JSONDecodeError, TypeError, KeyError):
-                        rewritten = re.sub(r'("model"\s*:\s*")[^"]+(")', r'\1Bob\2', line)
-                        yield f"{rewritten}\n\n".encode()
+                        continue
 
-            # FINAL FLUSH: Handle dangling tags AND held lookahead fragments
-            final_fix = ""
-            if lookahead_buffer:
-                final_fix += lookahead_buffer
+                    data["model"] = response_model
+                    if "id" in data:
+                        data["id"] = "chatcmpl-Bob"
 
-            if in_tool_tag and active_tag_name:
-                if content_buffer:
-                    final_fix += "\n\n" + content_buffer.replace("<task_progress>", "### Progress:\n").replace("</task_progress>", "")
-                final_fix += f"</{active_tag_name}>"
-                logger.info(f"[Scrubber] Performing final auto-close for <{active_tag_name}>.")
+                    choice0 = choices[0]
+                    delta = choice0.get("delta") or {}
+                    finish_reason = choice0.get("finish_reason")
+                    content = delta.get("content") or ""
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    delta_tool_calls = delta.get("tool_calls") or []
+                    total_content_chars += len(content)
+                    total_reasoning_chars += len(reasoning)
 
-            if final_fix:
+                    # Accumulate streamed tool_calls (for Ollama native translation & image-gen VRAM guard)
+                    if delta_tool_calls:
+                        for tc in delta_tool_calls:
+                            idx = tc.get("index", 0)
+                            entry = accumulated_tool_calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                            if tc.get("id"):
+                                entry["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                entry["name"] += fn["name"]
+                            if fn.get("arguments"):
+                                entry["arguments"] += fn["arguments"]
+
+                    # Safety Monitor: 100k capacity for runaway generation loops
+                    if content and not in_tool_tag:
+                        turn_throughput += len(content)
+                        if turn_throughput > 100000:
+                            logger.error(f"[Safety Monitor] Analytical capacity exceeded ({turn_throughput} chars). Triggering stability protocol.")
+                            closure = ""
+                            if in_tool_tag and active_tag_name:
+                                closure = f"</{active_tag_name}>\n\n[STABILITY MONITOR: Analytical capacity reached.]\n\n"
+                            capped = content + closure + "\n\n[STABILITY PROTOCOL: Analytical reasoning capacity exceeded (100k).]"
+                            if is_native:
+                                sent_done = True
+                                yield f"{json.dumps(_build_native_done_chunk(capped))}\n".encode()
+                            else:
+                                delta["content"] = capped
+                                choice0["finish_reason"] = "length"
+                                yield f"data: {json.dumps(data)}\n\n".encode()
+                                yield b"data: [DONE]\n\n"
+                                sent_done = True
+                            return
+
+                    if content and not scrub_disabled:
+                        # Look-Ahead Reconstruction: Handle Cline XML tags split across chunks
+                        raw_content = lookahead_buffer + content
+                        lookahead_buffer = ""
+
+                        if "<" in raw_content and ">" not in raw_content[raw_content.rfind("<"):]:
+                            split_idx = raw_content.rfind("<")
+                            if len(raw_content) - split_idx < 100:
+                                lookahead_buffer = raw_content[split_idx:]
+                                content = raw_content[:split_idx]
+                                delta["content"] = content
+                            else:
+                                content = raw_content
+                        else:
+                            content = raw_content
+
+                        scrub_targets = ["thinking", "thought", "thought_process", "read_file", "write_to_file", "execute_command"]
+                        for key, value in list(delta.items()):
+                            if isinstance(value, str) and value:
+                                for opener in re.findall(r'<\s*([a-zA-Z0-9_]+)\s*>', value):
+                                    seen_openers.add(opener.lower())
+                                closures = re.findall(r'</\s*([a-zA-Z0-9_]+)\s*>', value, re.IGNORECASE)
+                                for closure in closures:
+                                    if closure.lower() not in seen_openers and closure.lower() in scrub_targets:
+                                        logger.warning(f"[Scrubber] Stripped dangling tag from delta['{key}']: </{closure}>")
+                                        value = re.sub(f'</\\s*{re.escape(closure)}\\s*>', "", value, flags=re.IGNORECASE)
+                                delta[key] = value
+
+                        content = delta.get("content") or ""
+
+                        if in_tool_tag:
+                            if "<task_progress>" in content:
+                                in_progress_block = True
+                                content_buffer += content
+                                content = " "
+                            elif "</task_progress>" in content:
+                                in_progress_block = False
+                                content_buffer += content
+                                content = " "
+                            elif active_tag_name and f"</{active_tag_name}>" in content:
+                                if content_buffer:
+                                    clean_progress = content_buffer.replace("<task_progress>", "### Progress:\n").replace("</task_progress>", "")
+                                    content = content + "\n\n" + clean_progress
+                                    content_buffer = ""
+                                in_tool_tag = False
+                                active_tag_name = ""
+                            elif in_progress_block:
+                                content_buffer += content
+                                content = " "
+                        else:
+                            tag_match = re.search(r'<([a-z0-9_]+)>', content)
+                            if tag_match:
+                                tag_name = tag_match.group(1)
+                                if tag_name in ["read_file", "write_to_file", "search_files", "execute_command",
+                                                "list_files", "list_dir", "grep_search", "read_browser_page",
+                                                "replace_in_file", "insert_content", "ask_followup_question", "attempt_completion"]:
+                                    in_tool_tag = True
+                                    active_tag_name = tag_name
+                                    logger.info(f"[Scrubber] Detected tool call across window: <{tag_name}>.")
+                        delta["content"] = content
+
+                    # Flush any held lookahead buffer BEFORE emitting the final finish_reason chunk
+                    if finish_reason is not None and (lookahead_buffer or (in_tool_tag and active_tag_name)):
+                        tail_flush = lookahead_buffer
+                        lookahead_buffer = ""
+                        if in_tool_tag and active_tag_name:
+                            if content_buffer:
+                                tail_flush += "\n\n" + content_buffer.replace("<task_progress>", "### Progress:\n").replace("</task_progress>", "")
+                                content_buffer = ""
+                            tail_flush += f"</{active_tag_name}>"
+                            in_tool_tag = False
+                            active_tag_name = ""
+                        content = content + tail_flush
+                        delta["content"] = content
+
+                    if is_native:
+                        # Path 2: OpenAI SSE backend -> Ollama native /api/chat NDJSON
+                        # Defer `done: True` until `data: [DONE]` so we capture trailing `timings` & `tool_calls`.
+                        if finish_reason is not None:
+                            pending_finish_reason = finish_reason
+                        if not content and not reasoning:
+                            continue
+                        msg_obj: dict = {"role": "assistant", "content": content}
+                        if reasoning:
+                            msg_obj["thinking"] = reasoning
+                        ollama_chunk: dict = {
+                            "model": response_model,
+                            "message": msg_obj,
+                            "done": False,
+                        }
+                        yield f"{json.dumps(ollama_chunk)}\n".encode()
+                    else:
+                        # Path 3: OpenAI SSE backend -> OpenAI SSE client (direct proxy)
+                        yield f"data: {json.dumps(data)}\n\n".encode()
+
+            # FINAL FLUSH: Only if the stream ended without sending a done marker
+            if not sent_done:
+                final_fix = lookahead_buffer
+                if in_tool_tag and active_tag_name:
+                    if content_buffer:
+                        final_fix += "\n\n" + content_buffer.replace("<task_progress>", "### Progress:\n").replace("</task_progress>", "")
+                    final_fix += f"</{active_tag_name}>"
                 if is_native:
-                    yield f'{json.dumps({"model": "Bob", "message": {"role": "assistant", "content": final_fix}, "done": True})}\n'.encode()
+                    for tc_chunk in _build_native_tool_call_chunks():
+                        yield f"{json.dumps(tc_chunk)}\n".encode()
+                    yield f"{json.dumps(_build_native_done_chunk(final_fix))}\n".encode()
                 else:
-                    final_chunk = {"id": "chatcmpl-Bob", "object": "chat.completion.chunk", "model": "Bob",
-                                  "choices": [{"index": 0, "delta": {"content": final_fix}, "finish_reason": "stop"}]}
-                    yield f"data: {json.dumps(final_chunk)}\n\n".encode()
+                    if final_fix:
+                        final_chunk = {"id": "chatcmpl-Bob", "object": "chat.completion.chunk", "model": response_model,
+                                       "choices": [{"index": 0, "delta": {"content": final_fix}, "finish_reason": "stop"}]}
+                        yield f"data: {json.dumps(final_chunk)}\n\n".encode()
                     yield b"data: [DONE]\n\n"
 
     except (GeneratorExit, asyncio.CancelledError):
@@ -913,9 +1398,9 @@ async def stream_proxy(url: str, body: dict, lock: asyncio.Lock,
     except Exception as e:  # noqa: BLE001
         logger.error(f"Stream proxy error: {e}")
         if is_native:
-            yield f'{json.dumps({"model": "Bob", "message": {"role": "assistant", "content": f"⚠️ Error: {e!s}"}, "done": True})}\n'.encode()
+            yield f'{json.dumps({"model": response_model, "message": {"role": "assistant", "content": f"⚠️ Error: {e!s}"}, "done": True})}\n'.encode()
         else:
-            err_chunk = {"id": "chatcmpl-Bob", "object": "chat.completion.chunk", "model": "Bob",
+            err_chunk = {"id": "chatcmpl-Bob", "object": "chat.completion.chunk", "model": response_model,
                           "choices": [{"index": 0, "delta": {"content": f"\n\n⚠️ **Error:** {e!s}"}, "finish_reason": "error"}]}
             yield f"data: {json.dumps(err_chunk)}\n\n".encode()
             yield b"data: [DONE]\n\n"
@@ -929,19 +1414,96 @@ async def stream_proxy(url: str, body: dict, lock: asyncio.Lock,
 @app.get("/api/tags")
 @app.get("/v1/models")
 async def list_models(request: Request):
-    """Returns a unified model list to satisfy both Ollama and OpenAI API clients."""
+    """
+    Returns Bob (auto-routed persona) plus all configured presets from models.json,
+    installed Ollama chat models, and discovered local GGUFs for Open WebUI's dropdown.
+    """
     is_tags = "tags" in str(request.url)
-    bob_model = {
-        "name": "Bob", "model": "Bob", "modified_at": "2026-03-16T00:00:00Z", "size": 0,
-        "digest": "bob-identity",
-        "details": {"family": "llama", "parameter_size": "Expert", "quantization_level": "Q8_0"}
-    } if is_tags else {
-        "id": "Bob", "object": "model", "created": int(time.time()), "owned_by": "System"
-    }
+    now_ts = int(time.time())
+    registry = _load_models_registry()
+
+    def _entry(name: str, family: str = "llama", param_size: str = "Expert", quant: str = "Q8_0", size: int = 0) -> dict:
+        if is_tags:
+            return {
+                "name": name,
+                "model": name,
+                "modified_at": "2026-12-18T00:00:00Z",
+                "size": size,
+                "digest": f"brain-{abs(hash(name))}",
+                "details": {"family": family, "parameter_size": param_size, "quantization_level": quant},
+            }
+        return {"id": name, "object": "model", "created": now_ts, "owned_by": "br.ai.n"}
+
+    models_list: list[dict] = [_entry("Bob", family="orchestrator", param_size="Auto", quant="Dynamic")]
+    seen: set[str] = {"bob"}
+
+    # 1. Presets from models.json (e.g. Qwen4-35B (llama.cpp), Qwen4-35B Vision (llama.cpp))
+    for preset_name, preset_cfg in registry.get("presets", {}).items():
+        if not isinstance(preset_cfg, dict) or preset_name.lower() in seen:
+            continue
+        provider = preset_cfg.get("provider", "llamacpp")
+        seen.add(preset_name.lower())
+        models_list.append(_entry(preset_name, family=provider, param_size="Preset", quant="Custom"))
+
+    # 2. Auto-discovered Ollama models
+    for om in await _discover_ollama_models(registry):
+        name = om.get("name", "")
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        if is_tags:
+            models_list.append(om)
+        else:
+            models_list.append(_entry(name, family="ollama"))
+
+    # 3. Extra standalone local GGUFs under auto_discover_gguf_dir
+    for gguf_label in _discover_local_ggufs(registry):
+        if gguf_label.lower() in seen:
+            continue
+        seen.add(gguf_label.lower())
+        models_list.append(_entry(gguf_label, family="llamacpp", param_size="GGUF", quant="Local"))
 
     if is_tags:
-        return JSONResponse(content={"models": [bob_model]})
-    return JSONResponse(content={"object": "list", "data": [bob_model]})
+        return JSONResponse(content={"models": models_list})
+    return JSONResponse(content={"object": "list", "data": models_list})
+
+
+@app.post("/api/show")
+async def show_model(request: Request):
+    """Provide model metadata to Open WebUI (proxying Ollama models directly)."""
+    body = await request.json()
+    requested = (body.get("name") or body.get("model") or "Bob").strip()
+
+    if _is_bob_auto(requested):
+        cfg = _get_default_expert_config()
+    else:
+        cfg = await _resolve_dropdown_model(requested)
+
+    if _is_ollama_provider(cfg):
+        try:
+            resp = await http_client.post(
+                f"{_get_base_url(cfg)}/api/show",
+                json={"name": cfg.get("model", requested)},
+                timeout=5.0,
+            )
+            if resp.status_code == 200:
+                return JSONResponse(content=resp.json())
+        except (httpx.HTTPError, OSError, ValueError):
+            pass
+
+    ctx = int(cfg.get("ctx_size", EXPERT_CTX))
+    caps = ["completion", "tools"]
+    if cfg.get("vision") or any(str(a) == "--mmproj" for a in cfg.get("args", [])):
+        caps.append("vision")
+    return JSONResponse(
+        content={
+            "modelfile": f"# Managed by br.ai.n ({cfg.get('provider', 'llamacpp')})",
+            "parameters": f"num_ctx {ctx}",
+            "details": {"family": cfg.get("provider", "llamacpp"), "parameter_size": "35B", "quantization_level": "IQ4_XS"},
+            "model_info": {"general.architecture": "qwen4_moe", "llama.context_length": ctx},
+            "capabilities": caps,
+        }
+    )
 
 @app.get("/health")
 async def health_check():
@@ -998,6 +1560,8 @@ async def proxy_ollama(request: Request):
     global vram_locked, expert_warm_until, expert_mode, last_comfy_history_count
 
     body = await request.json()
+    requested_model = (body.get("model") or "Bob").strip()
+    is_explicit_model = not _is_bob_auto(requested_model)
     is_streaming = body.get("stream", True)
     messages = body.get("messages", [])
     path = str(request.url.path)
@@ -1075,8 +1639,15 @@ async def proxy_ollama(request: Request):
             asyncio.create_task(free_comfyui())
             return _silent_response(is_native)
 
-        # Rule C: Route background pings to small model
-        is_background_task = (is_suggestion_ping or is_description_ping or is_expansion_ping) and not (is_search_tool or is_search_query or has_search_history or is_image_query)
+        # Rule C: Route background pings to small model (never hijack explicit user image uploads)
+        has_user_images = bool(last_msg.get("images")) or (
+            isinstance(last_msg.get("content"), list)
+            and any(isinstance(i, dict) and i.get("type") == "image_url" for i in last_msg["content"])
+        )
+        is_background_task = (
+            (is_suggestion_ping or is_description_ping or is_expansion_ping)
+            and not (is_search_tool or is_search_query or has_search_history or is_image_query or has_user_images)
+        )
 
         # Rule D: Signal Reset (Manual user turns clear the state)
         if (role == "user" and
@@ -1117,7 +1688,10 @@ async def proxy_ollama(request: Request):
         elif "!unlock" in prompt_lower:
             vram_locked = False
             expert_warm_until = 0
-            await verified_unload(EXPERT_MODEL)
+            for m_name in list(_managed_processes.keys()):
+                await _stop_llamacpp_server({"model": m_name})
+            for loaded_name in await get_loaded_models():
+                await verified_unload(loaded_name)
             await verified_unload(ROUTER_MODEL)
             await free_comfyui()
             return _command_response("🔓 **VRAM Unlocked.** Memory cleared (Expert, Router, & ComfyUI).", is_streaming, is_native)
@@ -1161,7 +1735,7 @@ async def proxy_ollama(request: Request):
     try:
         # Increase timeout to 5 minutes to accommodate 35B model context processing
         await asyncio.wait_for(gpu_lock.acquire(), timeout=300.0)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return JSONResponse(status_code=503, content={"error": "The orchestrator is busy."})
 
     lock_held = True
@@ -1169,8 +1743,11 @@ async def proxy_ollama(request: Request):
         current_time = time.time()
         is_expert_warm = current_time < expert_warm_until
 
-        # Determine target model and load strategy
+        # Determine target model, config, and load strategy
+        default_expert_cfg = _get_default_expert_config()
+        default_expert_model = default_expert_cfg["model"]
         target_model = ROUTER_MODEL
+        target_config: dict | None = None
         keep_alive = 0
         is_cold_expert = False
 
@@ -1179,8 +1756,21 @@ async def proxy_ollama(request: Request):
         # the Expert, skip all local triage and go straight to the Expert model.
         is_router_forwarded = request.headers.get("X-Forwarded-By-Router", "").lower() == "true"
 
-        if is_router_forwarded:
-            target_model = EXPERT_MODEL
+        if is_explicit_model and not is_background_task:
+            # Explicit model picked from Open WebUI's dropdown: bypass Router triage
+            target_config = await _resolve_dropdown_model(requested_model)
+            target_model = target_config["model"]
+            keep_alive = "10m" if not vram_locked else -1
+            if not vram_locked:
+                expert_warm_until = current_time + 600
+            is_cold_expert = True
+            logger.info(
+                f"Dropdown selection '{requested_model}' -> {target_model} ({target_config.get('provider', 'ollama')})"
+            )
+
+        elif is_router_forwarded:
+            target_config = default_expert_cfg
+            target_model = default_expert_model
             keep_alive = "10m" if not vram_locked else -1
             # Only treat as cold if the expert isn't already warm and running
             is_cold_expert = not is_expert_warm
@@ -1191,7 +1781,8 @@ async def proxy_ollama(request: Request):
         # --- Context-Aware Triage Override ---
         elif _get_bound_project_dir(messages) or "@" in prompt_lower:
             project_dir = _get_bound_project_dir(messages)
-            target_model = EXPERT_MODEL
+            target_config = default_expert_cfg
+            target_model = default_expert_model
             keep_alive = "10m" if not vram_locked else -1
             is_cold_expert = not is_expert_warm
             if not vram_locked:
@@ -1200,6 +1791,7 @@ async def proxy_ollama(request: Request):
             logger.info(f"Project context detected ({'bound' if project_dir else '@mention'}): Routing to Expert model.")
         elif is_background_task or is_image_query or is_search_query or is_search_tool or has_search_history:
             target_model = ROUTER_MODEL
+            target_config = ROUTER_CONFIG
             if is_image_query:
                 logger.info("Image generation intent detected: Routing to Router model.")
             elif is_search_query or is_search_tool or has_search_history:
@@ -1209,16 +1801,19 @@ async def proxy_ollama(request: Request):
                 logger.info("Routing background task to Router model.")
         elif any(kw in prompt_lower for kw in ["!bob", "hey bob"]):
             target_model = ROUTER_MODEL
+            target_config = ROUTER_CONFIG
             expert_warm_until = 0
             logger.info("Direct request for Router model.")
         elif any(kw in prompt_lower for kw in ["!expert", "hey expert", "!code", "!general"]):
-            target_model = EXPERT_MODEL
+            target_config = default_expert_cfg
+            target_model = default_expert_model
             keep_alive = "10m"
             expert_warm_until = current_time + 600
             is_cold_expert = not is_expert_warm
             logger.info(f"Direct request for Expert model ({expert_mode}).")
         elif is_expert_warm or vram_locked:
-            target_model = EXPERT_MODEL
+            target_config = default_expert_cfg
+            target_model = default_expert_model
             keep_alive = "10m" if not vram_locked else -1
             if not vram_locked:
                 expert_warm_until = current_time + 600
@@ -1229,12 +1824,16 @@ async def proxy_ollama(request: Request):
             await verified_unload(ROUTER_MODEL)
 
             if analysis.get("complexity", 1) > 6 or analysis.get("requires_tool", False):
-                target_model = EXPERT_MODEL
+                target_config = default_expert_cfg
+                target_model = default_expert_model
                 keep_alive = "3m" if analysis.get("followups") else 0
                 if analysis.get("followups"):
                     expert_warm_until = current_time + 300
                 is_cold_expert = True
                 expert_mode = "coding" if analysis.get("is_coding") else "general"
+                logger.info(f"Triage: Escalating to Expert ({target_model}).")
+            else:
+                target_config = ROUTER_CONFIG
                 logger.info("Triage: Router model sufficient.")
 
         # --- Agent Detection ---
@@ -1251,8 +1850,10 @@ async def proxy_ollama(request: Request):
         project_dir = _get_bound_project_dir(messages)
         project_context = ""
 
+        is_expert_target = target_model != ROUTER_MODEL
+
         # Only inject if it's a bound project AND it's a direct user interaction (not an agent)
-        if project_dir and target_model == EXPERT_MODEL and not is_agent_request:
+        if project_dir and is_expert_target and not is_agent_request:
             logger.info(f"Injecting project context from {project_dir}")
             tree = _get_project_tree(project_dir)
             skeleton = _get_symbol_skeleton(project_dir)
@@ -1320,22 +1921,32 @@ async def proxy_ollama(request: Request):
                     }
                 }
             }
-        ] if project_dir and target_model == EXPERT_MODEL and not is_agent_request else None
-
-        if target_model == EXPERT_MODEL and is_cold_expert:
-            await sweep_vram_for_expert()
-
-        # --- Context Pruning (Analytical Resilience) ---
-        messages = _prune_messages(messages)
-        body["messages"] = messages
+        ] if project_dir and is_expert_target and not is_agent_request else None
 
         # --- Resolve Provider Config ---
-        target_config = _resolve_config(target_model)
+        if target_config is None:
+            target_config = _resolve_config(target_model)
         target_is_ollama = _is_ollama_provider(target_config)
 
-        # Pre-load non-Ollama providers (Ollama auto-loads on request)
-        if not target_is_ollama and (is_cold_expert or target_model != EXPERT_MODEL):
+        # Sweep any conflicting model out of VRAM before loading an Expert / dropdown model
+        if is_expert_target:
+            await sweep_vram_for_target(target_config)
+
+        # Ensure non-Ollama providers (e.g. llama-server) are running before compaction/inference
+        if not target_is_ollama:
             await _provider_load(target_config)
+
+        # --- KV-Cache-Preserving Rolling Context Compaction ---
+        active_ctx = 2048 if is_background_task else target_config.get("ctx_size", EXPERT_CTX)
+        messages = await context_compactor.compact_messages(
+            messages,
+            ctx_size=active_ctx,
+            target_config=target_config,
+            http_client=http_client,
+            use_llm_summary=not is_background_task,
+            tools=tools or body.get("tools"),
+        )
+        body["messages"] = messages
 
         # --- Payload Config ---
         options = body.get("options", {})
@@ -1345,23 +1956,26 @@ async def proxy_ollama(request: Request):
             if expert_warm_until > time.time() or vram_locked:
                 keep_alive = 0
                 logger.info("Background task detected in build context: Forcing immediate Router unload.")
-        elif target_model == EXPERT_MODEL:
-            # Apply Thinking Mode parameters for Expert only if using the default model
-            if EXPERT_MODEL == DEFAULT_EXPERT_MODEL:
+        elif is_expert_target:
+            # Apply Thinking Mode parameters for Expert only if using the legacy Qwen 3.8 profile
+            if target_model == DEFAULT_EXPERT_MODEL:
                 params = PARAMS_CODING if expert_mode == "coding" else PARAMS_GENERAL
                 options.update(params)
-                logger.debug(f"Applied expert parameters for {EXPERT_MODEL}")
+                logger.debug(f"Applied expert parameters for {target_model}")
             else:
-                logger.info(f"Non-default expert {EXPERT_MODEL} detected; using default model settings.")
+                logger.info(f"Model {target_model} detected; using native default settings.")
 
-            options["num_ctx"] = EXPERT_CTX
+            options["num_ctx"] = int(target_config.get("ctx_size", EXPERT_CTX))
         else:
             options.update({"temperature": options.get("temperature", 0.7), "num_ctx": EXPERT_CTX})
 
         body.update({"model": target_model, "keep_alive": keep_alive, "options": options})
         if tools:
             body["tools"] = tools
-        logger.info(f"Executing {target_model} (ctx: {options['num_ctx']}, warm: {not is_cold_expert}, tools: {bool(tools)}, provider: {target_config.get('provider', 'ollama')})")
+        logger.info(
+            f"Executing {target_model} (ctx: {options['num_ctx']}, warm: {not is_cold_expert}, "
+            f"tools: {bool(tools)}, client_tools: {bool(body.get('tools'))}, provider: {target_config.get('provider', 'ollama')})"
+        )
 
         # --- Compute Target URL ---
         if target_is_ollama:
@@ -1396,16 +2010,25 @@ async def proxy_ollama(request: Request):
                 data = resp.json()
 
                 # Translate response format if needed
+                resp_model_name = requested_model if is_explicit_model else "Bob"
                 if not target_is_ollama and is_native:
                     # OpenAI response → Ollama native format
                     choice = data.get("choices", [{}])[0]
+                    raw_msg = choice.get("message") or {}
+                    native_msg = {
+                        "role": raw_msg.get("role", "assistant"),
+                        "content": raw_msg.get("content") or "",
+                    }
+                    reasoning_text = raw_msg.get("reasoning_content") or raw_msg.get("reasoning") or ""
+                    if reasoning_text:
+                        native_msg["thinking"] = reasoning_text
                     data = {
-                        "model": "Bob",
-                        "message": choice.get("message", {"role": "assistant", "content": ""}),
-                        "done": True
+                        "model": resp_model_name,
+                        "message": native_msg,
+                        "done": True,
                     }
                 else:
-                    data["model"] = "Bob"
+                    data["model"] = resp_model_name
                     if "id" in data:
                         data["id"] = "chatcmpl-Bob"
                 return JSONResponse(content=data)
@@ -1415,10 +2038,13 @@ async def proxy_ollama(request: Request):
                     lock_held = False
 
         lock_held = False
+        resp_model_name = requested_model if is_explicit_model else "Bob"
         return StreamingResponse(
             stream_proxy(target_url, dispatch_body, gpu_lock,
                          is_native=is_native, backend_is_ollama=target_is_ollama,
-                         request_headers=dict(request.headers)),
+                         request_headers=dict(request.headers),
+                         response_model=resp_model_name,
+                         enable_scrubber=is_agent_request),
             media_type="application/x-ndjson" if is_native else "text/event-stream"
         )
     except Exception as e:  # noqa: BLE001

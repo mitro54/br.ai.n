@@ -499,7 +499,7 @@ Swap models without touching the code using environment variables:
 | Variable | Description | Default |
 | :--- | :--- | :--- |
 | `ROUTER_MODEL` | The resident triage model | `qwen2.5:1.5b` |
-| `EXPERT_MODEL` | The heavy-lifting reasoning model | `qwen3.8:27b` |
+| `EXPERT_MODEL` | The heavy-lifting reasoning model | `qwen3.8opt:latest` |
 | `OLLAMA_URL` | Your Ollama API endpoint | `http://localhost:11434` |
 
 > [!NOTE]
@@ -564,7 +564,7 @@ To ensure optimal performance and prevent VRAM fragmentation, you must install t
    ```bash
    git clone https://github.com/ShmuelRonen/ComfyUI-FreeMemory
    ```
-3. Restart ComfyUI. (Just run the start_workspace.sh script again if you need to refresh something)
+3. Restart ComfyUI. (Just run the `start_standalone.sh` script again if you need to refresh something)
 
 ### 4. Open WebUI Configuration
 1. Login to **Open WebUI** as an Administrator.

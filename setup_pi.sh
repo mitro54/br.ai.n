@@ -103,24 +103,18 @@ if [ -n "$OLLAMA_PID" ]; then
 fi
 echo ""
 
-# --- 5. Python Virtual Environment ---
-echo "🐍 [5/8] Setting up Python environment..."
-if [ -d "router-env" ]; then
-    echo "   router-env already exists. Upgrading packages..."
-else
-    python3 -m venv router-env
-    if [ $? -ne 0 ]; then
-        echo "❌ Failed to create venv. Install with: sudo apt install python3-venv"
-        ERRORS=$((ERRORS + 1))
-    fi
+# --- 5. Python Virtual Environment (uv) ---
+echo "🐍 [5/8] Setting up Python environment with uv..."
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+if ! command -v uv >/dev/null 2>&1; then
+    echo "   Installing uv..."
+    curl -LsSf https://astral.sh/uv/install.sh | sh
 fi
 
-if [ -d "router-env" ]; then
-    ./router-env/bin/pip install --upgrade pip -q
-    ./router-env/bin/pip install fastapi uvicorn httpx python-dotenv -q
-    echo "✅ Python environment ready."
+if uv sync --no-dev; then
+    echo "✅ Python environment ready (.venv)."
 else
-    echo "❌ Cannot install Python packages without venv."
+    echo "❌ Failed to sync Python environment with uv."
     ERRORS=$((ERRORS + 1))
 fi
 echo ""
@@ -130,7 +124,7 @@ echo "📝 [6/8] Configuration..."
 if [ -f ".env" ]; then
     echo "✅ .env already exists (skipping)."
 else
-    cp .env.example .env
+    cp .env_example .env
     echo "   Created .env from template."
     echo ""
     echo "   ╔════════════════════════════════════════════════════╗"
@@ -189,10 +183,10 @@ Wants=network-online.target
 Type=simple
 User=$(whoami)
 WorkingDirectory=${SCRIPT_DIR}
-ExecStart=${SCRIPT_DIR}/router-env/bin/python3 ${SCRIPT_DIR}/router.py
+ExecStart=${SCRIPT_DIR}/.venv/bin/python3 ${SCRIPT_DIR}/router.py
 Restart=on-failure
 RestartSec=10
-Environment=PATH=${SCRIPT_DIR}/router-env/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=${SCRIPT_DIR}/.venv/bin:/usr/local/bin:/usr/bin:/bin
 
 [Install]
 WantedBy=multi-user.target

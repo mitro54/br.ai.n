@@ -9,12 +9,12 @@ import os
 import sys
 import urllib.parse
 
+import httpx
+
 # Ensure the script's directory is always on the module search path
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
-
-import httpx
 
 # Re-use logic from tool modules
 from tools.kb_search import search_kb

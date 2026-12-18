@@ -55,6 +55,12 @@ KILL_GUI_ON_WAKE = os.getenv("KILL_GUI_ON_WAKE", "false").lower() == "true"
 # Complexity threshold: queries above this score get forwarded to the desktop expert
 COMPLEXITY_THRESHOLD = int(os.getenv("COMPLEXITY_THRESHOLD", "6"))
 
+# Persistent cache of the desktop's model dropdown list (used when desktop is asleep)
+MODELS_CACHE_PATH = os.getenv(
+    "MODELS_CACHE_PATH",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".desktop_models_cache.json"),
+)
+
 # =============================================================================
 # STATE
 # =============================================================================
@@ -95,18 +101,66 @@ app = FastAPI(title="Bob: Router Node (Raspberry Pi)", lifespan=lifespan)
 # =============================================================================
 
 async def _desktop_health_monitor():
-    """Background task that periodically checks if the desktop is reachable."""
+    """Background task that periodically checks if the desktop is reachable and refreshes model cache."""
     global _desktop_online, _last_desktop_check
     while True:
         try:
+            was_online = _desktop_online
             _desktop_online = await _check_desktop_health()
             _last_desktop_check = time.time()
+            if _desktop_online and (not was_online or not os.path.isfile(MODELS_CACHE_PATH)):
+                await _refresh_desktop_models_cache()
         except asyncio.CancelledError:
             break
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Desktop health monitor error: {e}")
             _desktop_online = False
         await asyncio.sleep(_desktop_check_interval)
+
+
+def _is_bob_auto(model_name: str) -> bool:
+    """True when the request targets Bob's auto-routed persona rather than a specific Desktop model."""
+    normalized = (model_name or "").strip().lower()
+    return normalized in ("", "bob", "bob:latest")
+
+
+def _load_cached_models() -> list[dict]:
+    """Load last known Desktop /api/tags model list from disk."""
+    if not os.path.isfile(MODELS_CACHE_PATH):
+        return []
+    try:
+        with open(MODELS_CACHE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return data
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _save_cached_models(models: list[dict]) -> None:
+    """Persist Desktop model list so Open WebUI's dropdown works while the Desktop is asleep."""
+    try:
+        with open(MODELS_CACHE_PATH, "w", encoding="utf-8") as f:
+            json.dump(models, f)
+    except OSError as e:
+        logger.debug(f"Could not save desktop models cache: {e}")
+
+
+async def _refresh_desktop_models_cache() -> list[dict] | None:
+    """Fetch /api/tags from the Desktop orchestrator and persist it locally."""
+    if http_client is None:
+        return None
+    try:
+        resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/tags", timeout=3.0)
+        if resp.status_code == 200:
+            models = resp.json().get("models", [])
+            if isinstance(models, list) and models:
+                _save_cached_models(models)
+                return models
+    except (httpx.HTTPError, OSError, ValueError):
+        pass
+    return None
 
 
 async def _check_desktop_health() -> bool:
@@ -199,7 +253,7 @@ async def _start_desktop_services():
                 logger.info(f"SSH stdout: {stdout.decode().strip()}")
         else:
             logger.warning(f"SSH startup returned code {proc.returncode}: {stderr.decode().strip()}")
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("SSH startup timed out (services may still be starting).")
     except Exception as e:  # noqa: BLE001
         logger.error(f"SSH startup failed: {e}")
@@ -332,10 +386,14 @@ def _classify_request(messages: list) -> str:
     last_content = str(last_msg.get("content", "")).lower()
     role = last_msg.get("role", "")
 
+    # --- Tool result turns (always stay on Desktop where the tool call originated) ---
+    if role == "tool":
+        return "desktop"
+
     # --- Desktop Commands (always forward) ---
     desktop_commands = [
         "!build", "!move", "!lock", "!unlock", "!stop", "!status",
-        "!logs", "!clone", "!expert", "!code", "!general",
+        "!logs", "!clone", "!doctor", "!expert", "!code", "!general",
         "hey expert", "hey code"
     ]
     if any(cmd in last_content for cmd in desktop_commands):
@@ -522,20 +580,62 @@ async def _proxy_stream_desktop(url: str, body: dict, is_native: bool, headers: 
 @app.get("/api/tags")
 @app.get("/v1/models")
 async def list_models(request: Request):
-    """Returns the unified model list — Bob is the only model clients see."""
+    """
+    Returns Bob plus all models advertised by the Desktop orchestrator.
+    When the Desktop is asleep, serves the last cached Desktop model list so
+    Open WebUI's dropdown remains populated and selecting a model wakes the Desktop.
+    """
     is_tags = "tags" in str(request.url)
-    bob_model = {
-        "name": "Bob", "model": "Bob",
-        "modified_at": "2026-03-16T00:00:00Z", "size": 0,
-        "digest": "bob-identity",
-        "details": {"family": "llama", "parameter_size": "Router+Expert", "quantization_level": "Q8_0"}
-    } if is_tags else {
-        "id": "Bob", "object": "model", "created": int(time.time()), "owned_by": "System"
-    }
+    now_ts = int(time.time())
+
+    models = await _refresh_desktop_models_cache()
+    if not models:
+        models = _load_cached_models()
+    if not models:
+        models = [{
+            "name": "Bob",
+            "model": "Bob",
+            "modified_at": "2026-12-18T00:00:00Z",
+            "size": 0,
+            "digest": "bob-identity",
+            "details": {"family": "orchestrator", "parameter_size": "Router+Expert", "quantization_level": "Dynamic"},
+        }]
 
     if is_tags:
-        return JSONResponse(content={"models": [bob_model]})
-    return JSONResponse(content={"object": "list", "data": [bob_model]})
+        return JSONResponse(content={"models": models})
+
+    oai_data = [
+        {"id": m.get("name") or m.get("model") or "Bob", "object": "model", "created": now_ts, "owned_by": "br.ai.n"}
+        for m in models
+    ]
+    return JSONResponse(content={"object": "list", "data": oai_data})
+
+
+@app.post("/api/show")
+async def show_model(request: Request):
+    """Proxy model metadata from the Desktop orchestrator, with offline fallback when asleep."""
+    body = await request.json()
+    requested = (body.get("name") or body.get("model") or "Bob").strip()
+
+    if await is_desktop_online():
+        try:
+            resp = await http_client.post(f"{DESKTOP_ORCHESTRATOR_URL}/api/show", json=body, timeout=5.0)
+            if resp.status_code == 200:
+                return JSONResponse(content=resp.json())
+        except (httpx.HTTPError, OSError, ValueError):
+            pass
+
+    is_vision = "vision" in requested.lower()
+    caps = ["completion", "tools", *(["vision"] if is_vision else [])]
+    return JSONResponse(
+        content={
+            "modelfile": "# Managed by br.ai.n Router Node",
+            "parameters": "num_ctx 102400",
+            "details": {"family": "orchestrator", "parameter_size": "Router+Expert", "quantization_level": "Dynamic"},
+            "model_info": {"general.architecture": "qwen4_moe", "llama.context_length": 102400},
+            "capabilities": caps,
+        }
+    )
 
 
 @app.get("/health")
@@ -579,6 +679,8 @@ async def route_request(request: Request):
     3. Route to either local Ollama or desktop orchestrator
     """
     body = await request.json()
+    requested_model = (body.get("model") or "Bob").strip()
+    is_explicit_desktop_model = not _is_bob_auto(requested_model)
     messages = body.get("messages", [])
     is_streaming = body.get("stream", True)
     path = str(request.url.path)
@@ -586,16 +688,20 @@ async def route_request(request: Request):
 
     # --- Step 1: Fast classification (no LLM needed) ---
     classification = _classify_request(messages)
-    logger.info(f"Request classified as: {classification}")
+    logger.info(f"Request classified as: {classification} (model={requested_model})")
 
-    # --- Step 2: Route based on classification ---
+    # --- Step 2: Route based on classification / explicit dropdown selection ---
+    if classification == "background":
+        return await _handle_locally(body, path, is_native, is_streaming, keep_alive="1m")
+
+    if is_explicit_desktop_model:
+        logger.info(f"Explicit Desktop model selected in dropdown ('{requested_model}') -> forwarding to Desktop.")
+        _set_expert_warm()
+        return await _forward_to_desktop(body, path, is_native, is_streaming)
 
     if classification == "desktop":
         _set_expert_warm()
         return await _forward_to_desktop(body, path, is_native, is_streaming)
-
-    if classification == "background":
-        return await _handle_locally(body, path, is_native, is_streaming, keep_alive="1m")
 
     if classification == "local":
         return await _handle_locally(body, path, is_native, is_streaming, keep_alive="5m")

@@ -1,11 +1,10 @@
 # Multi-Agent Cline Builder
-# Node 24 + Python 3 for running @cline/cli and distillation scripts
-FROM node:24-slim
+# Node 26 LTS + Python 3 for running @cline/cli and distillation scripts
+FROM node:26-slim
 
 # Install Python 3 and system dependencies (including fast search utilities)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
-    python3-pip \
     python3-venv \
     curl \
     jq \
@@ -17,11 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && ln -sf $(which fdfind || echo /usr/bin/fdfind) /usr/local/bin/fd \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies (use --break-system-packages for Debian 12+)
-RUN pip3 install --break-system-packages httpx
-
 # Install modern uv package and project manager
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+
+# Install Python dependencies via uv
+RUN uv pip install --system --break-system-packages httpx
 
 # Install cline cli globally
 RUN npm install -g cline

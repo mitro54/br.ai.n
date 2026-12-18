@@ -43,9 +43,7 @@ The system operates on a strict hardware limit. All agentic routing and tool exe
 ### ADR 002: GPU Mutex via Intelligent Proxy (The "Orchestrator")
 * **Context:** Independent services (Ollama, ComfyUI) cannot coordinate VRAM usage natively, and reloading large models causes lag.
 * **Decision:** We will implement a **Python FastAPI Proxy** (The Orchestrator) using a tiny resident LLM as a router.
-*   **Context:** Independent services (Ollama, ComfyUI) cannot coordinate VRAM usage natively, and reloading large models causes lag.
-*   **Decision:** We will implement a **Python FastAPI Proxy** (The Orchestrator) using a tiny resident LLM as a router.
-    *   All API calls pass through this proxy.
+    * All API calls pass through this proxy.
     *   The proxy uses the **Resident Orchestrator** to categorize requests (Fast Path vs. Expert Path).
     *   The proxy maintains an `asyncio.Lock` for the GPU's "Expert Zone" (the remaining ~20GB of VRAM).
     *   Fast Path requests (greetings, simple knowledge) are answered by the Orchestrator immediately.
@@ -92,12 +90,10 @@ The system operates on a strict hardware limit. All agentic routing and tool exe
 ### D. Image Generation Engine: ComfyUI
 * **Role:** Node-based backend for text-to-image workflows.
 * **Deployment:** Python `venv` natively in WSL2.
-*   **Role:** Node-based backend for text-to-image workflows.
-*   **Deployment:** Python `venv` natively in WSL2.
-*   **Configuration:**
-    *   **Configuration & Launch:** Launch ComfyUI with appropriate memory settings for your GPU. For a 24GB+ card (RTX 3090/4090/5090), `--normalvram` is recommended:
+* **Configuration:**
+    *   **Configuration & Launch:** Launch ComfyUI with default dynamic VRAM management (recommended for 24GB+ cards like RTX 3090/4090/5090):
         ```bash
-        python main.py --normalvram --listen 0.0.0.0
+        python main.py --listen 0.0.0.0
         ```
     *   Integration: Accessed via the **Orchestrator Proxy** to ensure VRAM safety.
 
@@ -106,13 +102,13 @@ The system operates on a strict hardware limit. All agentic routing and tool exe
 ## 5. Data Flow & VRAM Orchestration Logic
 This flow illustrates the VRAM safety logic when the LLM triggers a heavy tool (Image Generation).
 
-4. **Model Loading:** The Expert model or ComfyUI loads into the remaining ~20GB VRAM.
-5. **Selective Interception:** Automatically silences automated image descriptions and expansion pings to prevent VRAM signal "leakage" to the Expert model.
-6. **Auto-Unload:** Once finished, the expert model drops (`KEEP_ALIVE=0`). 
-7. **Release:** Orchestrator releases the lock. The system returns to the Resident Orchestrator baseline.
-8. **Periodic Sweep**: A background task sweeps idle ComfyUI RAM/VRAM every 5 minutes.
-9. **Project Extraction (`!move`)**: The `mover.py` module parses conversation history to reconstruct file systems. It uses regex-based extraction to separate code from commands and sanitizes paths (clears `..`) to ensure they stay within the guest-workspace boundary.
-10. **Dynamic Settings Fallback**: The Orchestrator applies specialized `temperature` and `presence_penalty` values only to the default `qwen3.8:27b` (or `qwen3.8opt:latest`) model. For any third-party expert model, it reverts to standard defaults to ensure stability.
+1. **Model Loading:** The Expert model or ComfyUI loads into the remaining ~20GB VRAM.
+2. **Selective Interception:** Automatically silences automated image descriptions and expansion pings to prevent VRAM signal "leakage" to the Expert model.
+3. **Auto-Unload:** Once finished, the expert model drops (`KEEP_ALIVE=0`). 
+4. **Release:** Orchestrator releases the lock. The system returns to the Resident Orchestrator baseline.
+5. **Periodic Sweep**: A background task sweeps idle ComfyUI RAM/VRAM every 5 minutes.
+6. **Project Extraction (`!move`)**: The `mover.py` module parses conversation history to reconstruct file systems. It uses regex-based extraction to separate code from commands and sanitizes paths (clears `..`) to ensure they stay within the guest-workspace boundary.
+7. **Dynamic Settings Fallback**: The Orchestrator applies specialized `temperature` and `presence_penalty` values only to the default `qwen3.8:27b` (or `qwen3.8opt:latest`) model. For any third-party expert model, it reverts to standard defaults to ensure stability.
 
 ---
 
