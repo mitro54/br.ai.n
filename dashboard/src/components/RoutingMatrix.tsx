@@ -31,6 +31,7 @@ export function RoutingMatrix({ onToast }: Props) {
   const [routing, setRouting] = useState<RoutingSnapshot | null>(null)
   const [todayUsd, setTodayUsd] = useState(0)
   const [refreshingProvider, setRefreshingProvider] = useState<string | null>(null)
+  const [syncingAll, setSyncingAll] = useState(false)
   const [liveModels, setLiveModels] = useState<Record<string, string[]>>({})
   const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({})
   const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({})
@@ -89,12 +90,10 @@ export function RoutingMatrix({ onToast }: Props) {
   const setProviderDefaultModel = async (name: string, model: string) => {
     const trimmed = model.trim()
     if (!trimmed) return
-    const existing = getProviderModels(name)
-    const nextList = existing.includes(trimmed) ? existing : [trimmed, ...existing]
     await patchAndSync(
       {
         paid_providers: {
-          [name]: { default_model: trimmed, available_models: nextList },
+          [name]: { default_model: trimmed },
         },
       },
       `${name} default model -> ${trimmed}`,
@@ -130,22 +129,30 @@ export function RoutingMatrix({ onToast }: Props) {
     try {
       const res = await cortexApi.fetchProviderModels(providerName)
       setLiveModels((prev) => ({ ...prev, [providerName]: res.models }))
-      if (res.source === 'live_api' && res.models.length > 0) {
-        await patchAndSync(
-          { paid_providers: { [providerName]: { available_models: res.models } } },
-          `Loaded ${res.models.length} live models from ${providerName}`,
-        )
-      } else {
-        onToast(
-          res.note
-            ? `${providerName}: using curated catalog (${res.note})`
-            : `${providerName}: ${res.models.length} curated models loaded`,
-        )
-      }
+      await load()
+      onToast(
+        res.note
+          ? `${providerName}: ${res.models.length} models via ${res.source} (${res.note})`
+          : `Synced ${res.models.length} models for ${providerName} (${res.source})`,
+      )
     } catch (e) {
       onToast(`Model refresh error: ${(e as Error).message}`)
     } finally {
       setRefreshingProvider(null)
+    }
+  }
+
+  const syncAll = async () => {
+    setSyncingAll(true)
+    try {
+      const res = await cortexApi.syncAllProviders()
+      setRouting(res.routing)
+      const total = Object.values(res.sync.providers).reduce((acc, p) => acc + p.count, 0)
+      onToast(`Synced ${total} dynamic models across all providers`)
+    } catch (e) {
+      onToast(`Sync all error: ${(e as Error).message}`)
+    } finally {
+      setSyncingAll(false)
     }
   }
 
@@ -330,12 +337,23 @@ export function RoutingMatrix({ onToast }: Props) {
       </section>
 
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 xl:col-span-5">
-        <h2 className="mb-1 flex items-center gap-2 text-base font-semibold text-white">
-          <Cloud className="h-4 w-4 text-violet-400" /> Paid Providers &amp; Model Catalogs
-        </h2>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-white">
+            <Cloud className="h-4 w-4 text-violet-400" /> Paid Providers &amp; Dynamic Catalogs
+          </h2>
+          <button
+            onClick={() => void syncAll()}
+            disabled={syncingAll}
+            title="Refresh all provider catalogs from live APIs and models.dev"
+            className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
+            Sync All
+          </button>
+        </div>
         <p className="mb-4 flex items-center gap-1.5 text-xs text-slate-400">
           <ShieldAlert className="h-3.5 w-3.5 text-emerald-400" />
-          All API keys stay exclusively in <code className="text-slate-300">.env</code>. Click refresh to pull live models.
+          Keys stay in <code className="text-slate-300">.env</code>. Models &amp; pricing sync dynamically (provider API -&gt; models.dev).
         </p>
 
         <div className="space-y-3">
@@ -360,6 +378,11 @@ export function RoutingMatrix({ onToast }: Props) {
                       <KeyRound className="h-2.5 w-2.5" />
                       {p.secret_configured ? p.api_key_env : `Set ${p.api_key_env}`}
                     </span>
+                    {p.catalog_source && p.catalog_source !== 'none' && (
+                      <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] text-slate-400">
+                        {p.catalog_source} · {models.length}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button

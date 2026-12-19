@@ -33,8 +33,12 @@ async def test_full_isolated_asgi_e2e_lifecycle():
 
         orig_cfg = os.environ.get("BRAIN_CONFIG_PATH")
         orig_spend = os.environ.get("BRAIN_SPEND_PATH")
+        orig_cat = os.environ.get("BRAIN_PAID_CATALOG_CACHE")
+        orig_dis = os.environ.get("BRAIN_DISABLE_REMOTE_CATALOG")
         os.environ["BRAIN_CONFIG_PATH"] = str(cfg_path)
         os.environ["BRAIN_SPEND_PATH"] = str(spend_path)
+        os.environ["BRAIN_PAID_CATALOG_CACHE"] = str(tmp / "catalog.json")
+        os.environ["BRAIN_DISABLE_REMOTE_CATALOG"] = "1"
         invalidate_config_cache()
 
         # Mock outbound HTTP client (Ollama/ComfyUI) so E2E never hits external ports
@@ -156,6 +160,14 @@ async def test_full_isolated_asgi_e2e_lifecycle():
                 os.environ.pop("BRAIN_SPEND_PATH", None)
             else:
                 os.environ["BRAIN_SPEND_PATH"] = orig_spend
+            if orig_cat is None:
+                os.environ.pop("BRAIN_PAID_CATALOG_CACHE", None)
+            else:
+                os.environ["BRAIN_PAID_CATALOG_CACHE"] = orig_cat
+            if orig_dis is None:
+                os.environ.pop("BRAIN_DISABLE_REMOTE_CATALOG", None)
+            else:
+                os.environ["BRAIN_DISABLE_REMOTE_CATALOG"] = orig_dis
             invalidate_config_cache()
     print("test_full_isolated_asgi_e2e_lifecycle passed!")
 

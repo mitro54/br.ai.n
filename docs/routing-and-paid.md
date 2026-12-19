@@ -25,5 +25,10 @@ paid_provider = "openai"
 paid_model = "gpt-6.3-astra"
 ```
 
-## Live Model Catalog Sync
-Click **Sync** on any Paid Provider card in the Dashboard (or call `GET /api/v1/control/providers/{provider_name}/models`) to fetch the latest live model IDs from that provider's API using its `.env` key, or enter any custom model ID directly.
+## Dynamic Model Catalog & Pricing Sync (Zero Hardcoded Lists)
+Model lists and per-token pricing are never hardcoded in `brain.toml`:
+1. **Direct Provider `/models` API:** Used first whenever that provider's API key is configured in `.env` (and always public for OpenRouter).
+2. **`models.dev` Public Registry:** Automatically populates official newest-first model IDs and USD/1M token pricing for all 8 providers even before you add API keys.
+3. **Local Cache (`.paid_models_cache.json`):** Cached for 24 hours for instant startup and offline resilience.
+
+Click **Sync All** or per-provider **Sync** in the Dashboard (or call `POST /api/v1/control/providers/sync-all` / `GET /api/v1/control/providers/{provider_name}/models`) anytime to force a fresh pull, or enter any custom model ID directly.

@@ -38,6 +38,7 @@ export interface PaidProviderInfo {
   api_key_env: string
   default_model: string
   available_models: string[]
+  catalog_source?: string
   enabled: boolean
   secret_configured: boolean
   ready: boolean

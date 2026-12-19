@@ -24,6 +24,13 @@ import httpx
 from cortex.prefrontal.config import PaidProviderConfig, get_config
 from cortex.prefrontal.secrets import is_secret_configured, resolve_secret
 from cortex.prefrontal.state import state
+from cortex.synapses.catalog import (
+    get_cached_provider_models,
+    get_cached_provider_source,
+    lookup_dynamic_pricing,
+    normalize_live_model_ids,
+    refresh_provider_catalog,
+)
 from cortex.synapses.registry import normalize_messages_for_openai
 
 logger = logging.getLogger("Bob-Synapses-Paid")
@@ -31,88 +38,14 @@ logger = logging.getLogger("Bob-Synapses-Paid")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SPEND_LEDGER_PATH = Path(os.getenv("BRAIN_SPEND_PATH", str(REPO_ROOT / ".brain_spend.json")))
 
-# Approximate USD per 1M tokens (input, output) for local budget tracking (Dec 2026).
-_MODEL_PRICING_PER_M: list[tuple[str, tuple[float, float]]] = [
-    ("claude-fable", (8.0, 40.0)),
-    ("claude-mythos", (8.0, 40.0)),
-    ("claude-opus", (4.0, 20.0)),
-    ("claude-sonnet", (2.0, 10.0)),
-    ("claude-haiku", (0.10, 0.50)),
-    ("gpt-6.3-astra", (5.0, 20.0)),
-    ("gpt-6.2-astra", (4.0, 16.0)),
-    ("gpt-6.2-sol", (2.0, 8.0)),
-    ("gpt-6.1-sol", (1.75, 7.0)),
-    ("gpt-6.1-terra", (1.0, 4.0)),
-    ("gpt-6-luna", (0.25, 1.0)),
-    ("gemini-4-carbon", (2.5, 12.0)),
-    ("gemini-4-hydrogen", (1.25, 6.0)),
-    ("gemini-4-neon", (0.75, 3.0)),
-    ("gemini-helium", (0.15, 0.60)),
-    ("gemini-3.8-flash", (0.15, 0.60)),
-    ("gemini-3.5-flash", (0.10, 0.40)),
-    ("gemini-3.1-pro", (1.5, 10.0)),
-    ("deepseek-v4-pro", (0.55, 2.20)),
-    ("deepseek", (0.15, 0.60)),
-    ("qwen4-max", (1.2, 4.8)),
-    ("qwen3.8-max", (1.0, 4.0)),
-    ("qwen3.7-max", (1.0, 4.0)),
-    ("qwen3.8-flash", (0.15, 0.60)),
-    ("qwen3.7-plus", (0.4, 1.6)),
-    ("kimi-k3", (0.6, 2.5)),
-    ("glm-5", (0.5, 2.0)),
-    ("glm-4", (0.3, 1.2)),
-]
+# Fallback USD per 1M tokens (input, output) used ONLY if live pricing cache has no entry.
 _DEFAULT_PRICE_PER_M = (2.0, 8.0)
-
-_NON_CHAT_MODEL_TOKENS = (
-    "whisper",
-    "tts",
-    "dall-e",
-    "embedding",
-    "moderation",
-    "realtime",
-    "sora",
-    "transcribe",
-    "imagen",
-    "veo-",
-    "lyria",
-    "nano-banana",
-    "babbage",
-    "davinci",
-    "aqa",
-)
 
 
 def _normalize_live_model_ids(provider_name: str, kind: str, entries: list[Any]) -> list[str]:
-    """Normalize, deduplicate, and filter live `/models` entries into clean chat/coding IDs."""
-    parsed: list[tuple[int, str]] = []
-    seen: set[str] = set()
-    for item in entries:
-        if not isinstance(item, dict) or not item.get("id"):
-            continue
-        mid = str(item["id"]).strip()
-        if kind == "gemini" and mid.startswith("models/"):
-            mid = mid[len("models/"):]
-        lower = mid.lower()
-        # Skip noisy OpenRouter batch/tee duplicates and non-chat audio/image/embedding endpoints
-        if kind == "openrouter" and lower.endswith((":batch", ":tee")):
-            continue
-        if any(tok in lower for tok in _NON_CHAT_MODEL_TOKENS):
-            continue
-        if provider_name == "openai" and ("audio" in lower or "image" in lower):
-            continue
-        if mid in seen:
-            continue
-        seen.add(mid)
-        created = int(item.get("created") or 0) if str(item.get("created") or "").isdigit() else 0
-        parsed.append((created, mid))
-
-    if kind == "openrouter":
-        # Sort newest releases first so frontier models appear at the top of the dropdown
-        parsed.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
-        return [mid for _, mid in parsed]
-
-    return sorted(mid for _, mid in parsed)
+    """Backward-compatible wrapper around `catalog.normalize_live_model_ids`."""
+    ids, _ = normalize_live_model_ids(provider_name, kind, entries)
+    return ids
 
 
 class PaidProviderError(RuntimeError):
@@ -123,14 +56,15 @@ class BudgetExceededError(PaidProviderError):
     """Raised when a paid provider has reached its configured daily USD cap."""
 
 
-def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Estimate USD cost for a request based on model family pricing."""
-    lower = (model or "").lower()
-    in_price, out_price = _DEFAULT_PRICE_PER_M
-    for prefix, prices in _MODEL_PRICING_PER_M:
-        if prefix in lower:
-            in_price, out_price = prices
-            break
+def estimate_cost_usd(
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    provider_name: str | None = None,
+) -> float:
+    """Estimate USD cost dynamically from cached live catalog pricing (falling back to neutral default)."""
+    prices = lookup_dynamic_pricing(model, provider_name=provider_name)
+    in_price, out_price = prices if prices is not None else _DEFAULT_PRICE_PER_M
     cost = (prompt_tokens * in_price + completion_tokens * out_price) / 1_000_000.0
     return round(cost, 6)
 
@@ -191,7 +125,11 @@ class SpendTracker:
             provider_name,
             {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "estimated_usd": 0.0},
         )
-        usd = estimate_cost_usd(model, prompt_tokens, completion_tokens) if cost_usd is None else float(cost_usd)
+        usd = (
+            estimate_cost_usd(model, prompt_tokens, completion_tokens, provider_name=provider_name)
+            if cost_usd is None
+            else float(cost_usd)
+        )
         entry["requests"] += 1
         entry["prompt_tokens"] += int(prompt_tokens)
         entry["completion_tokens"] += int(completion_tokens)
@@ -243,25 +181,43 @@ class SpendTracker:
 spend_tracker = SpendTracker()
 
 
+def get_effective_default_model(provider_name: str, pcfg: PaidProviderConfig) -> str:
+    """Return explicit user default_model, or auto-pick the newest model from the dynamic catalog."""
+    if pcfg.default_model:
+        return pcfg.default_model
+    cached = get_cached_provider_models(provider_name)
+    if cached:
+        return cached[0]
+    if pcfg.available_models:
+        return pcfg.available_models[0]
+    return ""
+
+
 def list_configured_paid_providers() -> list[dict[str, Any]]:
-    """Return status metadata for all configured paid providers (never leaking keys)."""
+    """Return status metadata & dynamic model catalogs for all paid providers (never leaking keys)."""
     cfg = get_config()
     items: list[dict[str, Any]] = []
     for name, pcfg in cfg.paid_providers.items():
         has_key = is_secret_configured(pcfg.api_key_env)
-        models_list = list(pcfg.available_models)
-        if pcfg.default_model and pcfg.default_model not in models_list:
-            models_list.insert(0, pcfg.default_model)
+        cached_models = get_cached_provider_models(name)
+        merged_models: list[str] = []
+        seen: set[str] = set()
+        for m in [pcfg.default_model, *pcfg.available_models, *cached_models]:
+            if m and m not in seen:
+                seen.add(m)
+                merged_models.append(m)
+        effective_default = pcfg.default_model or (merged_models[0] if merged_models else "")
         items.append({
             "name": name,
             "kind": pcfg.kind,
             "base_url": pcfg.base_url,
             "api_key_env": pcfg.api_key_env,
-            "default_model": pcfg.default_model,
-            "available_models": models_list,
+            "default_model": effective_default,
+            "available_models": merged_models,
+            "catalog_source": get_cached_provider_source(name),
             "enabled": pcfg.enabled,
             "secret_configured": has_key,
-            "ready": bool(pcfg.enabled and has_key and pcfg.default_model),
+            "ready": bool(pcfg.enabled and has_key and effective_default),
             "daily_budget_usd": pcfg.daily_budget_usd,
             "today_usd": spend_tracker.get_today_spend_usd(name),
         })
@@ -269,70 +225,11 @@ def list_configured_paid_providers() -> list[dict[str, Any]]:
 
 
 async def fetch_provider_models(provider_name: str) -> dict[str, Any]:
-    """Fetch live model IDs from a paid provider's `/models` endpoint (falling back to curated list)."""
-    cfg = get_config()
-    pcfg = cfg.paid_providers.get(provider_name)
-    if pcfg is None:
-        raise PaidProviderError(f"Unknown paid provider: '{provider_name}'")
-
-    fallback_models = list(pcfg.available_models)
-    if pcfg.default_model and pcfg.default_model not in fallback_models:
-        fallback_models.insert(0, pcfg.default_model)
-
-    api_key = resolve_secret(pcfg.api_key_env)
-    # OpenRouter's /api/v1/models endpoint is public and works even without an API key.
-    if not api_key and pcfg.kind != "openrouter":
-        return {
-            "provider": provider_name,
-            "source": "configured_fallback",
-            "models": fallback_models,
-            "note": f"Set {pcfg.api_key_env} in .env to fetch live models from {provider_name}.",
-        }
-
-    client = state.http_client
-    owns = False
-    if client is None:
-        client = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=6.0))
-        owns = True
-
+    """Dynamically fetch live model IDs (direct provider `/models` -> `models.dev` -> cache)."""
     try:
-        base = pcfg.base_url.rstrip("/")
-        url = f"{base}/models"
-        if pcfg.kind == "anthropic":
-            headers = {"x-api-key": api_key or "", "anthropic-version": "2023-06-01"}
-        elif api_key:
-            headers = {"Authorization": f"Bearer {api_key}"}
-        else:
-            headers = {}
-
-        resp = await client.get(url, headers=headers, timeout=15.0)
-        if resp.status_code != 200:
-            return {
-                "provider": provider_name,
-                "source": "configured_fallback",
-                "models": fallback_models,
-                "note": f"Live fetch returned HTTP {resp.status_code}; showing configured models.",
-            }
-        raw = resp.json()
-        entries = raw.get("data") if isinstance(raw, dict) else raw
-        live_ids = _normalize_live_model_ids(provider_name, pcfg.kind, list(entries or []))
-        if live_ids:
-            return {
-                "provider": provider_name,
-                "source": "live_api",
-                "models": live_ids,
-            }
-        return {"provider": provider_name, "source": "configured_fallback", "models": fallback_models}
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return {
-            "provider": provider_name,
-            "source": "configured_fallback",
-            "models": fallback_models,
-            "note": f"Live fetch error ({e}); showing configured models.",
-        }
-    finally:
-        if owns:
-            await client.aclose()
+        return await refresh_provider_catalog(provider_name, force=True)
+    except ValueError as e:
+        raise PaidProviderError(str(e)) from e
 
 
 def resolve_active_paid_provider(preferred: str | None = None) -> tuple[str, PaidProviderConfig] | None:
@@ -349,7 +246,7 @@ def resolve_active_paid_provider(preferred: str | None = None) -> tuple[str, Pai
 
     for name in candidates:
         pcfg = cfg.paid_providers.get(name)
-        if pcfg and pcfg.enabled and is_secret_configured(pcfg.api_key_env) and pcfg.default_model:
+        if pcfg and pcfg.enabled and is_secret_configured(pcfg.api_key_env) and get_effective_default_model(name, pcfg):
             return name, pcfg
     return None
 
@@ -516,9 +413,9 @@ async def call_paid_chat(
     active_tracker = tracker or spend_tracker
     active_tracker.check_budget(provider_name, pcfg)
 
-    target_model = model or pcfg.default_model
+    target_model = model or get_effective_default_model(provider_name, pcfg)
     if not target_model:
-        raise PaidProviderError(f"No model specified for paid provider '{provider_name}'.")
+        raise PaidProviderError(f"No model specified for paid provider '{provider_name}'. Sync catalog or set a default model.")
 
     client = state.http_client
     owns_client = False

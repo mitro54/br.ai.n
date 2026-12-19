@@ -18,6 +18,7 @@ from cortex.prefrontal.config import (
 )
 from cortex.synapses.paid import (
     BudgetExceededError,
+    get_effective_default_model,
     list_configured_paid_providers,
     resolve_active_paid_provider,
     spend_tracker,
@@ -101,7 +102,11 @@ def resolve_route(
             reason=f"budget_exceeded_fallback_to_local ({e})",
         )
 
-    chosen_paid_model = override.paid_model if (override.paid_model and (not override.paid_provider or override.paid_provider == provider_name)) else pcfg.default_model
+    chosen_paid_model = (
+        override.paid_model
+        if (override.paid_model and (not override.paid_provider or override.paid_provider == provider_name))
+        else get_effective_default_model(provider_name, pcfg)
+    )
     reason = "explicit_paid_override" if force_paid else ("escalated" if escalated else "policy=paid_only")
     return RouteDecision(
         subsystem=subsystem,

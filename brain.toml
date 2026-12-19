@@ -67,13 +67,15 @@ swarm_local_concurrency = 1
 swarm_cloud_concurrency = 4
 
 [paid_providers]
+# Model catalogs & pricing are fetched dynamically (provider /models API -> models.dev -> .paid_models_cache.json).
+# Leave default_model = "" to auto-select the newest model, or pick one explicitly in the Dashboard.
 
 [paid_providers.openrouter]
 kind = "openrouter"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-default_model = "anthropic/claude-sonnet-5.5"
-available_models = ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5", "anthropic/claude-fable-5.2", "openai/gpt-6.3-astra", "openai/gpt-6.2-sol", "openai/gpt-6.1-terra-pro", "google/gemini-4-carbon", "google/gemini-4-hydrogen", "google/gemini-4-neon", "google/gemini-helium", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4-pro-0813", "qwen/qwen4-max", "qwen/qwen3.8-flash", "moonshotai/kimi-k3.1-pro", "z-ai/glm-5.4", "z-ai/glm-5.3", "openrouter/auto", "openrouter/auto-code", "openrouter/free"]
+default_model = ""
+available_models = []
 enabled = false
 daily_budget_usd = 5.0
 
@@ -81,8 +83,8 @@ daily_budget_usd = 5.0
 kind = "anthropic"
 base_url = "https://api.anthropic.com/v1"
 api_key_env = "ANTHROPIC_API_KEY"
-default_model = "claude-sonnet-5-5"
-available_models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
+default_model = ""
+available_models = []
 enabled = false
 daily_budget_usd = 5.0
 
@@ -90,8 +92,8 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
-default_model = "gpt-6.2-sol"
-available_models = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-astra", "gpt-6.1-sol"]
+default_model = ""
+available_models = []
 enabled = false
 daily_budget_usd = 5.0
 
@@ -99,8 +101,8 @@ daily_budget_usd = 5.0
 kind = "gemini"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 api_key_env = "GEMINI_API_KEY"
-default_model = "gemini-4-hydrogen"
-available_models = ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]
+default_model = ""
+available_models = []
 enabled = false
 daily_budget_usd = 5.0
 
@@ -108,8 +110,8 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"
-default_model = "deepseek-flash"
-available_models = ["deepseek-v4-pro", "deepseek-flash", "deepseek-v4.1-flash-1214"]
+default_model = ""
+available_models = []
 enabled = false
 daily_budget_usd = 5.0
 
@@ -117,8 +119,8 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 api_key_env = "DASHSCOPE_API_KEY"
-default_model = "qwen4-max"
-available_models = ["qwen4-max", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus"]
+default_model = ""
+available_models = []
 enabled = false
 daily_budget_usd = 5.0
 
@@ -126,8 +128,8 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://api.moonshot.ai/v1"
 api_key_env = "MOONSHOT_API_KEY"
-default_model = "kimi-k3.1-pro"
-available_models = ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"]
+default_model = ""
+available_models = []
 enabled = false
 daily_budget_usd = 5.0
 
@@ -135,7 +137,7 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://api.z.ai/api/paas/v4"
 api_key_env = "ZHIPU_API_KEY"
-default_model = "glm-5.4"
-available_models = ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2", "glm-5v-turbo", "glm-4.7"]
+default_model = ""
+available_models = []
 enabled = false
 daily_budget_usd = 5.0

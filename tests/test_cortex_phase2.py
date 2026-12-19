@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import orchestrator
 import router
 from cortex.prefrontal.config import BrainConfig, invalidate_config_cache, save_config
-from cortex.synapses import paid
+from cortex.synapses import catalog, paid
 from cortex.synapses.registry import resolve_dropdown_model
 from cortex.thalamus.escalation import escalate_blocker, should_escalate
 from cortex.thalamus.policy import (
@@ -28,17 +28,22 @@ async def test_paid_adapters_openai_compat_and_anthropic_plus_budget():
 
         cfg = BrainConfig()
         cfg.paid_providers["deepseek"].enabled = True
+        cfg.paid_providers["deepseek"].default_model = "deepseek-flash"
         cfg.paid_providers["deepseek"].daily_budget_usd = 0.05
         cfg.paid_providers["anthropic"].enabled = True
+        cfg.paid_providers["anthropic"].default_model = "claude-sonnet-5-5"
         cfg.paid_providers["anthropic"].daily_budget_usd = 5.0
+        cfg.paid_providers["openai"].default_model = "gpt-6.2-sol"
         save_config(cfg, config_path=cfg_path)
 
         tracker = paid.SpendTracker(ledger_path=spend_path)
 
         orig_cfg_env = os.environ.get("BRAIN_CONFIG_PATH")
+        orig_cache_env = os.environ.get("BRAIN_PAID_CATALOG_CACHE")
         orig_ds = os.environ.get("DEEPSEEK_API_KEY")
         orig_anth = os.environ.get("ANTHROPIC_API_KEY")
         os.environ["BRAIN_CONFIG_PATH"] = str(cfg_path)
+        os.environ["BRAIN_PAID_CATALOG_CACHE"] = str(Path(tmpdir) / "catalog.json")
         os.environ["DEEPSEEK_API_KEY"] = "sk-fake-deepseek-key-1234567890"
         os.environ["ANTHROPIC_API_KEY"] = "sk-ant-fake-key-1234567890abcdef"
         invalidate_config_cache()
@@ -116,6 +121,10 @@ async def test_paid_adapters_openai_compat_and_anthropic_plus_budget():
                 os.environ.pop("BRAIN_CONFIG_PATH", None)
             else:
                 os.environ["BRAIN_CONFIG_PATH"] = orig_cfg_env
+            if orig_cache_env is None:
+                os.environ.pop("BRAIN_PAID_CATALOG_CACHE", None)
+            else:
+                os.environ["BRAIN_PAID_CATALOG_CACHE"] = orig_cache_env
             if orig_ds is None:
                 os.environ.pop("DEEPSEEK_API_KEY", None)
             else:
@@ -153,7 +162,7 @@ async def test_routing_policy_matrix_and_escalation():
                         "builder_architect": "paid_only",
                         "builder_unblocker": "auto_escalate",
                     },
-                    "paid_providers": {"openrouter": {"enabled": True, "daily_budget_usd": 10.0}},
+                    "paid_providers": {"openrouter": {"enabled": True, "default_model": "anthropic/claude-sonnet-5.5", "daily_budget_usd": 10.0}},
                 },
                 config_path=cfg_path,
             )
@@ -235,9 +244,13 @@ async def test_subsystem_model_overrides_and_live_catalog():
         save_config(cfg, config_path=cfg_path)
 
         orig_cfg_env = os.environ.get("BRAIN_CONFIG_PATH")
+        orig_cache_env = os.environ.get("BRAIN_PAID_CATALOG_CACHE")
+        orig_disable_env = os.environ.get("BRAIN_DISABLE_REMOTE_CATALOG")
         orig_anth = os.environ.get("ANTHROPIC_API_KEY")
         orig_oa = os.environ.get("OPENAI_API_KEY")
         os.environ["BRAIN_CONFIG_PATH"] = str(cfg_path)
+        os.environ["BRAIN_PAID_CATALOG_CACHE"] = str(Path(tmpdir) / "catalog.json")
+        os.environ["BRAIN_DISABLE_REMOTE_CATALOG"] = "1"
         os.environ["ANTHROPIC_API_KEY"] = "sk-ant-testkey1234567890abcdef"
         os.environ.pop("OPENAI_API_KEY", None)
         invalidate_config_cache()
@@ -276,11 +289,25 @@ async def test_subsystem_model_overrides_and_live_catalog():
             assert d_code.target == "local"
             assert d_code.model == "Qwen4-35B (llama.cpp)"
 
-            # Fallback catalog when API key is missing
-            fallback_res = await paid.fetch_provider_models("openai")
-            assert fallback_res["source"] == "configured_fallback"
-            assert "gpt-6.2-sol" in fallback_res["models"]
-            assert "gpt-6.3-astra" in fallback_res["models"]
+            # Dynamic models.dev registry sync (no API key needed, zero hardcoded models!)
+            fake_models_dev = {
+                "openai": {
+                    "models": {
+                        "gpt-6.3-astra": {"id": "gpt-6.3-astra", "release_date": "2026-11-15", "cost": {"input": 5.0, "output": 20.0}},
+                        "gpt-6.2-sol": {"id": "gpt-6.2-sol", "release_date": "2026-09-01", "cost": {"input": 2.0, "output": 8.0}},
+                        "text-embedding-3-small": {"id": "text-embedding-3-small", "release_date": "2024-01-25"},
+                    }
+                }
+            }
+            dev_res = await catalog.refresh_provider_catalog("openai", models_dev_payload=fake_models_dev, force=True)
+            assert dev_res["source"] == "models_dev"
+            assert dev_res["models"] == ["gpt-6.3-astra", "gpt-6.2-sol"]
+            assert catalog.lookup_dynamic_pricing("gpt-6.3-astra", provider_name="openai") == (5.0, 20.0)
+            assert paid.estimate_cost_usd("gpt-6.3-astra", 1_000_000, 1_000_000, provider_name="openai") == 25.0
+
+            # Auto-default picks newest model from dynamic catalog when brain.toml default_model == ""
+            cfg_now = BrainConfig()
+            assert paid.get_effective_default_model("openai", cfg_now.paid_providers["openai"]) == "gpt-6.3-astra"
 
             # Live API parsing when key is present (Anthropic + Gemini models/ prefix + OpenRouter :batch filter)
             live_resp = MagicMock(status_code=200)
@@ -338,6 +365,14 @@ async def test_subsystem_model_overrides_and_live_catalog():
                 os.environ.pop("BRAIN_CONFIG_PATH", None)
             else:
                 os.environ["BRAIN_CONFIG_PATH"] = orig_cfg_env
+            if orig_cache_env is None:
+                os.environ.pop("BRAIN_PAID_CATALOG_CACHE", None)
+            else:
+                os.environ["BRAIN_PAID_CATALOG_CACHE"] = orig_cache_env
+            if orig_disable_env is None:
+                os.environ.pop("BRAIN_DISABLE_REMOTE_CATALOG", None)
+            else:
+                os.environ["BRAIN_DISABLE_REMOTE_CATALOG"] = orig_disable_env
             if orig_anth is None:
                 os.environ.pop("ANTHROPIC_API_KEY", None)
             else:

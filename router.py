@@ -910,6 +910,18 @@ async def control_routing_proxy(request: Request):
         return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
 
 
+@app.post("/api/v1/control/providers/sync-all")
+async def control_sync_all_providers_proxy():
+    """Proxy force-refresh of all paid provider model catalogs to Desktop."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    try:
+        resp = await http_client.post(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/providers/sync-all", timeout=30.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+
+
 @app.get("/api/v1/control/providers/{provider_name}/models")
 async def control_provider_models_proxy(provider_name: str):
     """Proxy live paid provider model catalog fetch to Desktop."""

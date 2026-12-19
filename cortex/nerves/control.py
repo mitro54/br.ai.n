@@ -21,6 +21,7 @@ from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
 from cortex.prefrontal.config import get_config, save_config
 from cortex.prefrontal.scanner import scan_hardware_and_models
 from cortex.prefrontal.secrets import assert_no_inline_secrets
+from cortex.synapses.catalog import refresh_all_provider_catalogs
 from cortex.synapses.paid import PaidProviderError, fetch_provider_models, spend_tracker
 from cortex.synapses.registry import (
     discover_local_ggufs,
@@ -216,6 +217,7 @@ async def _collect_local_model_names() -> list[str]:
 @router.get("/routing")
 async def control_get_routing():
     """Return subsystem routing policy matrix, per-subsystem model selections, local & paid catalogs."""
+    await refresh_all_provider_catalogs(force=False)
     local_models = await _collect_local_model_names()
     return JSONResponse(content=get_routing_matrix_snapshot(local_models=local_models))
 
@@ -234,9 +236,18 @@ async def control_patch_routing(request: Request):
         return JSONResponse(status_code=400, content={"error": str(e)})
 
 
+@router.post("/providers/sync-all")
+async def control_sync_all_providers():
+    """Force-refresh live model catalogs & pricing for all paid providers."""
+    sync_report = await refresh_all_provider_catalogs(force=True)
+    local_models = await _collect_local_model_names()
+    snapshot = get_routing_matrix_snapshot(local_models=local_models)
+    return JSONResponse(content={"sync": sync_report, "routing": snapshot})
+
+
 @router.get("/providers/{provider_name}/models")
 async def control_provider_models(provider_name: str):
-    """Fetch live model list from a paid provider API (or return curated fallback list)."""
+    """Fetch live model list from a paid provider API (or public models.dev registry)."""
     try:
         data = await fetch_provider_models(provider_name)
         return JSONResponse(content=data)

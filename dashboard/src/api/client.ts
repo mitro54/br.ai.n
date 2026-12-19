@@ -54,6 +54,11 @@ export const cortexApi = {
     apiJson<{ provider: string; source: string; models: string[]; note?: string }>(
       `/api/v1/control/providers/${encodeURIComponent(providerName)}/models`,
     ),
+  syncAllProviders: () =>
+    apiJson<{ sync: { refreshed: boolean; providers: Record<string, { source: string; count: number }> }; routing: RoutingSnapshot }>(
+      '/api/v1/control/providers/sync-all',
+      { method: 'POST' },
+    ),
   getSpend: () => apiJson<{ date: string; total_today_usd: number }>('/api/v1/control/spend'),
 
   // Projects & Checkpointed Builds
