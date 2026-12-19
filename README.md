@@ -3,6 +3,8 @@
 [![CI](https://github.com/mitro54/br.ai.n/actions/workflows/ci.yml/badge.svg)](https://github.com/mitro54/br.ai.n/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
+Bob the Builder, Bob Ross or even Uncle Bob, any way works. If you truly want to, Bob can also be your br.ai.n; a fully autonomous software factory just from a conversation, all locally.
+
 **br.ai.n** is a modular local and hybrid AI orchestration system built around **Bob** (`cortex/`). It runs on a single NVIDIA GPU (24 GB+ VRAM) with an optional always-on Raspberry Pi edge router, combining local inference (`llama.cpp`, Ollama, LM Studio) with dynamically synced paid cloud providers, checkpointed software build pipelines, a shared Knowledge Base, and multiple interfaces.
 
 ---
