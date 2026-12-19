@@ -42,7 +42,8 @@ TELEGRAM_ALLOWED_USER_IDS=123456789
 BRAIN_API_URL=http://localhost:8001
 
 # Optional: Sync Telegram chats with Open WebUI & use Open WebUI Tools/RAG/ComfyUI
-# Generate API key in Open WebUI -> Settings -> Account -> API Keys
+# First enable API Keys in Open WebUI: Admin Panel -> Settings -> Authentication -> Enable API Keys -> Save
+# Then generate key in Open WebUI -> Profile (bottom-left) -> Settings -> Account -> API Keys -> Show -> Create new secret key
 OPENWEBUI_URL=http://localhost:3000
 OPENWEBUI_API_KEY=sk-your-openwebui-key
 ```

@@ -1,8 +1,8 @@
-# Control Plane API (`/api/v1/control/*`)
+# Control API (`/api/v1/control/*`)
 
-All interfaces (Dashboard, Telegram, VS Code, and Pi Router) communicate through the same versioned Control Plane API.
+All interfaces (Dashboard, Telegram, VS Code, and Pi Router) communicate through the same versioned Control API organized under `cortex/nerves/control/`. On the Raspberry Pi, `router.py` exposes a universal `/api/v1/control/{subpath:path}` REST + SSE reverse proxy so every Desktop endpoint automatically works via the Pi.
 
-## Node Status, Config & Hardware
+## Node Status, Config & Hardware (`control/host.py`)
 - `GET /api/v1/control/status` — Online/Busy/Offline badge, active model, GPU VRAM/temp, `gdm3` mode
 - `GET /api/v1/control/events` — Server-Sent Events (SSE) live status stream
 - `GET /api/v1/control/config` — Sanitized `brain.toml` (boolean `secret_configured` flags only)
@@ -14,29 +14,44 @@ All interfaces (Dashboard, Telegram, VS Code, and Pi Router) communicate through
 - `POST /api/v1/control/host/gui/stop` — Stop `gdm3` (returns `409` if human desktop session is open unless `{"force": true}`)
 - `POST /api/v1/control/host/shutdown` — Cleanly unload models and power off (returns `409` if building/busy unless `{"force": true}`)
 
-## Routing, Paid Models & Escalation
-- `GET /api/v1/control/routing` — Subsystem policy matrix & paid provider status
-- `PATCH /api/v1/control/routing` — Update policy tiers or enable/disable paid providers
-- `GET /api/v1/control/spend` — Daily token & USD spend vs daily budget caps
+## Routing, Dynamic Paid Catalogs & Write-Only Secrets (`control/routing.py`)
+- `GET /api/v1/control/routing` — Subsystem policy matrix, per-subsystem model overrides, local & dynamically synced paid catalogs
+- `PATCH /api/v1/control/routing` — Update policy tiers, per-subsystem local/paid models, provider base URLs, default models, or daily caps
+- `POST /api/v1/control/providers/sync-all` — Force-refresh live model catalogs & pricing for all paid providers (`provider /models` -> `models.dev`)
+- `GET /api/v1/control/providers/{provider_name}/models` — Fetch live model IDs for one provider
+- `PUT /api/v1/control/secrets/{env_name}` — Write-only endpoint saving an allowlisted API key strictly to Desktop `.env` (`chmod 600`) and refreshing that provider's live catalog (never echoes key back)
+- `DELETE /api/v1/control/secrets/{env_name}` — Clear an allowlisted API key from Desktop `.env`
+- `GET /api/v1/control/spend` — Daily token & estimated USD spend vs daily budget caps
 - `POST /api/v1/control/escalate` — Escalate a blocker to a paid model for a concise fix plan
 
-## Projects, Action Plans, Checkpoints & Promotion
-- `GET /api/v1/control/projects` — List managed projects under `projects/`
+## Projects, Workspace Adoption, Checkpoints & Promotion (`control/projects.py`)
+- `GET /api/v1/control/projects` — List managed projects under `projects/` plus adopted external repositories
+- `POST /api/v1/control/projects/adopt` — Adopt any existing local repository/workspace in place (creates `.brain/state.json` and links it)
 - `GET /api/v1/control/projects/{name}/state` — Full `.brain/state.json`
-- `POST /api/v1/control/projects/{name}/plan` — Generate editable Action Plan + user options
+- `POST /api/v1/control/projects/{name}/plan` — Generate editable Action Plan + selectable options
 - `PATCH /api/v1/control/projects/{name}/plan` — Modify plan options, steps, phase checkpoint, or steering notes
 - `POST /api/v1/control/projects/{name}/approve` — Approve & run up to checkpoint (`{"run_all": false}`)
-- `POST /api/v1/control/projects/{name}/pause` — Pause cleanly & return state insights
+- `POST /api/v1/control/projects/{name}/pause` — Pause cleanly & return exact state insights
 - `POST /api/v1/control/projects/{name}/resume` — Resume paused/checkpointed build
 - `POST /api/v1/control/projects/{name}/redirect` — Steer build direction at any moment
-- `POST /api/v1/control/projects/{name}/promote` — Export verified project out of isolation to main PC
-- `POST /api/v1/control/projects/{name}/test` — Execute out-of-isolation `uv run pytest`
+- `POST /api/v1/control/projects/{name}/promote` — Export verified project to host `export_dir`
+- `POST /api/v1/control/projects/{name}/test` — Execute out-of-isolation tests (`uv run pytest`)
 
-## Unified Knowledge Base
+## Live Agent & Swarm Activity (`control/swarm.py`)
+- `GET /api/v1/control/swarm/activity` — Instant JSON checkpoint snapshot of all active/recent agents & events (`?project=&limit=`)
+- `GET /api/v1/control/swarm/events` — Live SSE stream pushing per-agent status cards & tool-call events (`?project=`)
+
+## Unified Knowledge Base (`control/kb.py`)
 - `GET /api/v1/control/kb` — List or SQLite FTS5 full-text search (`?q=&namespace=&kind=&tag=`)
 - `POST /api/v1/control/kb/entries` — Create/update a `skill`, `tool`, `subagent`, `prompt`, or `doc`
 - `DELETE /api/v1/control/kb/entries/{namespace}/{kind}/{entry_id}` — Remove entry
 - `POST /api/v1/control/kb/ingest/url` — SSRF-safe web page ingestion
-- `POST /api/v1/control/kb/ingest/file` — Local file/directory ingestion (blocks secrets & restricted dirs)
-- `POST /api/v1/control/kb/merge` — Selective namespace merge with `dry_run` preview
+- `POST /api/v1/control/kb/ingest/file` & `POST /api/v1/control/kb/ingest/directory` — Local file or folder ingestion (blocks `.env` & secrets)
+- `POST /api/v1/control/kb/merge` — Selective namespace merge (`kinds`, `tags`, `entry_ids`, `conflict_policy`, `dry_run`)
 - `POST /api/v1/control/kb/openwebui/import` & `GET /api/v1/control/kb/openwebui/export` — Open WebUI tools/prompts bridge
+
+## Open WebUI Chat Bridge (`control/owui.py`)
+- `GET /api/v1/control/owui/status` — Bridge configuration status (`configured`, `openwebui_url`)
+- `GET /api/v1/control/owui/chats` — List recent Open WebUI sidebar chats
+- `GET /api/v1/control/owui/chats/{chat_id}` — Fetch ordered messages from an Open WebUI chat thread
+- `POST /api/v1/control/owui/chat` — Send a project-aware chat turn synced to Open WebUI (with direct local fallback when `OPENWEBUI_API_KEY` is unset)
