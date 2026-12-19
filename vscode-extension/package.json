@@ -3,6 +3,7 @@
   "displayName": "br.ai.n Cortex · Project Audit & Automations",
   "description": "Visualize .brain/state.json component audit/verification status and control br.ai.n build automations inside VS Code.",
   "version": "2.0.0",
+  "license": "GPL-3.0",
   "publisher": "brain-cortex",
   "engines": {
     "vscode": "^1.95.0"
