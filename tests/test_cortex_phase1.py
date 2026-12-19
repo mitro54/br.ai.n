@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import orchestrator
 import router
 from cortex.brainstem import host
-from cortex.prefrontal.scanner import (
+from cortex.brainstem.scanner import (
     format_scan_markdown,
     parse_gguf_metadata,
     recommend_context_budgets,

@@ -29,6 +29,13 @@ def _default_plan_options(prefer_uv: bool = True) -> list[PlanOption]:
     """Standard user-selectable options attached to every Action Plan."""
     return [
         PlanOption(
+            id="execution_env",
+            label="Execution Environment",
+            description="Native Host (confined BuildRunner with checkpoints & allowlisted commands) or Docker Sandbox (cline-builder container).",
+            choices=["native_host", "docker_sandbox"],
+            selected="native_host",
+        ),
+        PlanOption(
             id="execution_scope",
             label="Checkpoint Scope",
             description="Run Phase 1 first and pause to test/steer, or run all phases.",

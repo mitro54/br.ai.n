@@ -1,4 +1,4 @@
-"""FastAPI composition root for the Desktop Orchestrator (`cortex.prefrontal.app`)."""
+"""FastAPI composition root for the Desktop Orchestrator (`cortex.app`)."""
 
 from __future__ import annotations
 

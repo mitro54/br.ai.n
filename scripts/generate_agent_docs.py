@@ -15,8 +15,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from cortex import __version__
+from cortex.app import app
 from cortex.cerebellum.state import ProjectBuildState
-from cortex.prefrontal.app import app
 from cortex.prefrontal.config import BrainConfig
 
 

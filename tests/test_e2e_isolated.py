@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 
 import orchestrator
-from cortex.prefrontal.app import create_app
+from cortex.app import create_app
 from cortex.prefrontal.config import BrainConfig, invalidate_config_cache, save_config
 
 

@@ -872,253 +872,74 @@ async def control_status():
     })
 
 
-@app.get("/api/v1/control/config")
-@app.patch("/api/v1/control/config")
-async def control_config_proxy(request: Request):
-    """Proxy non-secret brain.toml config GET/PATCH to the Desktop (falls back to cached snapshot)."""
-    if http_client is not None:
-        try:
-            if request.method == "PATCH":
-                body = await request.json()
-                resp = await http_client.patch(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/config", json=body, timeout=10.0)
-            else:
-                resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/config", timeout=10.0)
-            return JSONResponse(status_code=resp.status_code, content=resp.json())
-        except (httpx.HTTPError, OSError, ValueError):
-            pass
-    if request.method == "GET":
-        cached = _load_cached_sync_snapshot()
-        if cached.get("config"):
-            return JSONResponse(content=cached["config"])
-    return JSONResponse(status_code=503, content={"error": "Desktop unreachable."})
+_SSE_CONTROL_SUBPATHS = frozenset({"events", "swarm/events"})
 
 
-@app.get("/api/v1/control/routing")
-@app.patch("/api/v1/control/routing")
-async def control_routing_proxy(request: Request):
-    """Proxy routing policy matrix GET/PATCH to the Desktop source of truth."""
+@app.api_route(
+    "/api/v1/control/{subpath:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    include_in_schema=False,
+)
+async def control_universal_proxy(subpath: str, request: Request):
+    """Universal transparent proxy for all `/api/v1/control/*` REST & SSE endpoints to Desktop.
+
+    Eliminates manual proxy drift: any new Desktop control endpoint automatically works via Pi.
+    Secrets and config mutations always terminate strictly on the Desktop source of truth.
+    """
+    clean_sub = subpath.strip("/")
+    if not clean_sub or ".." in clean_sub.split("/"):
+        return JSONResponse(status_code=400, content={"error": "Invalid control subpath."})
+
     if http_client is None:
         return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    try:
-        if request.method == "PATCH":
-            body = await request.json()
-            resp = await http_client.patch(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/routing", json=body, timeout=10.0)
-        else:
-            resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/routing", timeout=10.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
 
-
-@app.put("/api/v1/control/secrets/{env_name}")
-@app.delete("/api/v1/control/secrets/{env_name}")
-async def control_secrets_proxy(env_name: str, request: Request):
-    """Proxy write-only API key updates straight to Desktop `.env` (NEVER stored on Pi)."""
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    url = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/secrets/{env_name}"
-    try:
-        if request.method == "PUT":
-            body = await request.json()
-            resp = await http_client.put(url, json=body, timeout=25.0)
-        else:
-            resp = await http_client.delete(url, timeout=15.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable (keys are only stored on Desktop): {e}"})
-
-
-@app.get("/api/v1/control/swarm/activity")
-async def control_swarm_activity_proxy(request: Request):
-    """Proxy live agent/swarm checkpoint snapshot from Desktop."""
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
     qs = f"?{request.url.query}" if request.url.query else ""
-    try:
-        resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/swarm/activity{qs}", timeout=10.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+    target = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/{clean_sub}{qs}"
 
+    # 1. Server-Sent Events (SSE) live stream relay
+    accept_hdr = request.headers.get("accept", "").lower()
+    if request.method == "GET" and (clean_sub in _SSE_CONTROL_SUBPATHS or "text/event-stream" in accept_hdr):
+        async def _relay_sse():
+            try:
+                async with http_client.stream("GET", target, timeout=None) as resp:
+                    async for chunk in resp.aiter_bytes():
+                        if await request.is_disconnected():
+                            break
+                        yield chunk
+            except (httpx.HTTPError, OSError, asyncio.CancelledError):
+                pass
 
-@app.get("/api/v1/control/swarm/events")
-async def control_swarm_events_proxy(request: Request):
-    """Relay live SSE agent/swarm feed from Desktop through the Pi Router."""
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    qs = f"?{request.url.query}" if request.url.query else ""
-    target = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/swarm/events{qs}"
-
-    async def _relay():
-        try:
-            async with http_client.stream("GET", target, timeout=None) as resp:
-                async for chunk in resp.aiter_bytes():
-                    if await request.is_disconnected():
-                        break
-                    yield chunk
-        except (httpx.HTTPError, OSError, asyncio.CancelledError):
-            pass
-
-    return StreamingResponse(
-        _relay(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-@app.post("/api/v1/control/providers/sync-all")
-async def control_sync_all_providers_proxy():
-    """Proxy force-refresh of all paid provider model catalogs to Desktop."""
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    try:
-        resp = await http_client.post(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/providers/sync-all", timeout=30.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
-
-
-@app.get("/api/v1/control/providers/{provider_name}/models")
-async def control_provider_models_proxy(provider_name: str):
-    """Proxy live paid provider model catalog fetch to Desktop."""
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    try:
-        resp = await http_client.get(
-            f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/providers/{provider_name}/models",
-            timeout=20.0,
+        return StreamingResponse(
+            _relay_sse(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
 
-
-@app.post("/api/v1/control/escalate")
-async def control_escalate_proxy(request: Request):
-    """Proxy manual/automated blocker escalation to Desktop."""
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    try:
-        body = await request.json()
-        resp = await http_client.post(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/escalate", json=body, timeout=120.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
-
-
-@app.get("/api/v1/control/spend")
-async def control_spend_proxy():
-    """Proxy daily paid-model spend telemetry to the Desktop."""
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    try:
-        resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/spend", timeout=10.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
-
-
-@app.get("/api/v1/control/kb")
-@app.api_route("/api/v1/control/kb/{subpath:path}", methods=["GET", "POST", "DELETE"])
-async def control_kb_proxy(request: Request, subpath: str = ""):
-    """Proxy unified Knowledge Base operations to the Desktop source of truth."""
-    if ".." in subpath.split("/"):
-        return JSONResponse(status_code=400, content={"error": "Invalid path traversal in subpath."})
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    suffix = f"/{subpath}" if subpath else ""
-    qs = f"?{request.url.query}" if request.url.query else ""
-    url = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/kb{suffix}{qs}"
-    try:
-        if request.method == "POST":
-            try:
-                body = await request.json()
-            except (ValueError, UnicodeDecodeError):
-                body = {}
-            resp = await http_client.post(url, json=body, timeout=30.0)
-        else:
-            resp = await http_client.request(request.method, url, timeout=15.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
-
-
-@app.api_route("/api/v1/control/owui/{subpath:path}", methods=["GET", "POST"])
-async def control_owui_proxy(request: Request, subpath: str):
-    """Proxy Open WebUI synced chat calls from Pi Router to Desktop."""
-    if ".." in subpath.split("/"):
-        return JSONResponse(status_code=400, content={"error": "Invalid path traversal in subpath."})
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    qs = f"?{request.url.query}" if request.url.query else ""
-    url = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/owui/{subpath}{qs}"
-    try:
-        if request.method == "POST":
-            body = await request.json()
-            resp = await http_client.post(url, json=body, timeout=300.0)
-        else:
-            resp = await http_client.get(url, timeout=20.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
-
-
-@app.get("/api/v1/control/projects")
-@app.api_route("/api/v1/control/projects/{subpath:path}", methods=["GET", "POST", "PATCH"])
-async def control_projects_proxy(request: Request, subpath: str = ""):
-    """Proxy project, Action Plan, checkpoint, pause/redirect & promote calls to Desktop."""
-    if ".." in subpath.split("/"):
-        return JSONResponse(status_code=400, content={"error": "Invalid path traversal in subpath."})
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    suffix = f"/{subpath}" if subpath else ""
-    url = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/projects{suffix}"
-    try:
-        if request.method in ("POST", "PATCH"):
-            try:
-                body = await request.json()
-            except (ValueError, UnicodeDecodeError):
-                body = {}
-            resp = await http_client.request(request.method, url, json=body, timeout=120.0)
-        else:
-            resp = await http_client.get(url, timeout=15.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
-
-
-@app.get("/api/v1/control/hardware/scan")
-async def control_hardware_scan():
-    """Proxy Desktop hardware/GGUF scan from the Pi Router."""
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
-    try:
-        resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/hardware/scan", timeout=15.0)
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
-    except (httpx.HTTPError, OSError, ValueError) as e:
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
-
-
-@app.post("/api/v1/control/host/{action:path}")
-async def control_host_proxy(action: str, request: Request):
-    """Proxy host GUI/shutdown commands (gui/start, gui/stop, shutdown) to the Desktop."""
-    if action not in ("gui/start", "gui/stop", "shutdown"):
-        return JSONResponse(status_code=404, content={"error": f"Unknown host action: {action}"})
-    if http_client is None:
-        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    # 2. Standard REST JSON forwarding
     body = None
+    if request.method in ("POST", "PUT", "PATCH"):
+        try:
+            raw_bytes = await request.body()
+            body = json.loads(raw_bytes) if raw_bytes else {}
+        except (ValueError, UnicodeDecodeError):
+            body = {}
+
+    # Longer timeout for LLM-backed endpoints (escalate, owui chat, builds)
+    timeout = 300.0 if (clean_sub.startswith(("owui/", "projects/")) or clean_sub == "escalate") else 30.0
     try:
-        body = await request.json()
-    except (ValueError, UnicodeDecodeError):
-        body = {}
-    try:
-        resp = await http_client.post(
-            f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/host/{action}",
-            json=body,
-            timeout=25.0,
-        )
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
+        if body is not None:
+            resp = await http_client.request(request.method, target, json=body, timeout=timeout)
+        else:
+            resp = await http_client.request(request.method, target, timeout=timeout)
+        ctype = resp.headers.get("content-type", "application/json")
+        if "application/json" in ctype:
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+        return Response(content=resp.content, status_code=resp.status_code, media_type=ctype)
     except (httpx.HTTPError, OSError, ValueError) as e:
+        if clean_sub == "config" and request.method == "GET":
+            cached = _load_cached_sync_snapshot()
+            if cached.get("config"):
+                return JSONResponse(content=cached["config"])
         return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
 
 

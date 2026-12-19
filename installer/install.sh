@@ -160,7 +160,7 @@ echo ""
 
 # --- 5. Hardware & GGUF Context Auto-Scan + Agent Docs ---
 echo "🔬 [5/6] Running hardware auto-scanner & syncing agent docs..."
-uv run python -c "import asyncio; from cortex.prefrontal.scanner import scan_hardware_and_models, format_scan_markdown; print(format_scan_markdown(asyncio.run(scan_hardware_and_models())))" || true
+uv run python -c "import asyncio; from cortex.brainstem.scanner import scan_hardware_and_models, format_scan_markdown; print(format_scan_markdown(asyncio.run(scan_hardware_and_models())))" || true
 uv run python scripts/generate_agent_docs.py
 echo ""
 

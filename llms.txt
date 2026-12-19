@@ -36,6 +36,7 @@
 - `GET /api/v1/control/kb`
 - `POST /api/v1/control/kb/entries`
 - `DELETE /api/v1/control/kb/entries/{namespace}/{kind}/{entry_id}`
+- `POST /api/v1/control/kb/ingest/directory`
 - `POST /api/v1/control/kb/ingest/file`
 - `POST /api/v1/control/kb/ingest/url`
 - `POST /api/v1/control/kb/merge`

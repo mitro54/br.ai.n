@@ -4,13 +4,14 @@
 
 | Module | Role | Files |
 | :--- | :--- | :--- |
-| `cortex/prefrontal/` | Executive config, `.env` secret guard, VRAM/GGUF auto-scanner, FastAPI app root | `app.py`, `config.py`, `secrets.py`, `scanner.py`, `state.py` |
-| `cortex/brainstem/` | Autonomic hardware controls: GPU/VRAM mutex, ComfyUI sweeping, `gdm3` start/stop, safe shutdown, live status | `vram.py`, `host.py`, `status.py` |
-| `cortex/synapses/` | Local & paid model adapters and unified catalog | `registry.py`, `llamacpp.py`, `paid.py` |
+| `cortex/app.py` | FastAPI composition root mounting routers and `/dashboard` | `app.py` |
+| `cortex/prefrontal/` | Leaf executive config, `.env` secret guard & write-only manager, runtime state | `config.py`, `secrets.py`, `state.py` |
+| `cortex/brainstem/` | Autonomic hardware controls: GPU/VRAM mutex, GGUF/VRAM auto-scanner, ComfyUI sweeping, `gdm3` start/stop, safe shutdown, live status | `vram.py`, `host.py`, `status.py`, `scanner.py` |
+| `cortex/synapses/` | Local & paid model adapters and dynamic catalog/pricing engine | `registry.py`, `llamacpp.py`, `paid.py`, `catalog.py` |
 | `cortex/thalamus/` | Routing policy matrix, triage, automatic escalation, SSE <-> NDJSON stream relay | `policy.py`, `escalation.py`, `triage.py`, `stream.py` |
-| `cortex/cerebellum/` | Editable Action Plans, pauseable/checkpointed runner, `projects/` promotion, `uv` templates, swarms | `state.py`, `projects.py`, `planner.py`, `runner.py`, `swarm.py`, `templates.py`, `pipeline.py` |
-| `cortex/hippocampus/` | Unified `kb/` (SQLite FTS5), SSRF-safe ingestion, Open WebUI bridge, KB merge, workspace helpers | `kb_store.py`, `kb_ingest.py`, `kb_merge.py`, `openwebui_sync.py`, `workspace.py` |
-| `cortex/nerves/` | External HTTP/SSE routers, chat commands, native tools, doctor, Pi Telegram bot | `chat.py`, `control.py`, `internal.py`, `tools.py`, `doctor.py`, `telegram_bot.py` |
+| `cortex/cerebellum/` | Editable Action Plans, pauseable/checkpointed runner, LLM step executor, pluggable tool registry, live swarm telemetry, `projects/` adoption & promotion | `state.py`, `projects.py`, `planner.py`, `runner.py`, `executor.py`, `tools_registry.py`, `swarm.py`, `telemetry.py`, `templates.py`, `pipeline.py` |
+| `cortex/hippocampus/` | Unified `kb/` (SQLite FTS5), SSRF-safe ingestion, Open WebUI KB & chat bridges, KB merge, workspace helpers | `kb_store.py`, `kb_ingest.py`, `kb_merge.py`, `openwebui_sync.py`, `openwebui_chats.py`, `workspace.py` |
+| `cortex/nerves/` | External HTTP/SSE domain routers, chat commands, native tools, doctor, Pi Telegram bot | `chat.py`, `control/{host,routing,projects,kb,owui,swarm}.py`, `internal.py`, `tools.py`, `doctor.py`, `telegram_bot.py` |
 
 ## Desktop Source of Truth & Pi Sync
 - `brain.toml`, `projects/`, and `kb/` live authoritatively on the Desktop PC.

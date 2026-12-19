@@ -18,6 +18,7 @@ from __future__ import annotations
 import sys
 import types
 
+from cortex.app import app, create_app, lifespan
 from cortex.brainstem import vram as _vram
 from cortex.cerebellum import pipeline as _pipeline
 from cortex.hippocampus import workspace as _workspace
@@ -26,7 +27,6 @@ from cortex.nerves import control as _control
 from cortex.nerves import doctor as _doctor
 from cortex.nerves import internal as _internal
 from cortex.nerves import tools as _tools
-from cortex.prefrontal.app import app, create_app, lifespan
 from cortex.prefrontal.state import state as _state
 from cortex.synapses import llamacpp as _llamacpp
 from cortex.synapses import registry as _registry

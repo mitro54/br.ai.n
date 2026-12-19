@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 import context_compactor
 import mover
 from cortex.brainstem import host, vram
+from cortex.brainstem.scanner import format_scan_markdown, scan_hardware_and_models
 from cortex.cerebellum import pipeline, planner, projects, runner
 from cortex.cerebellum.state import load_project_state, summarize_state_markdown
 from cortex.hippocampus import kb_ingest, kb_merge
@@ -29,7 +30,6 @@ from cortex.hippocampus.workspace import (
 )
 from cortex.nerves.doctor import handle_doctor_command
 from cortex.nerves.tools import handle_agentic_request
-from cortex.prefrontal.scanner import format_scan_markdown, scan_hardware_and_models
 from cortex.prefrontal.state import state
 from cortex.synapses.llamacpp import provider_load, stop_llamacpp_server
 from cortex.synapses.paid import (

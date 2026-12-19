@@ -28,6 +28,7 @@ from cortex.brainstem import vram
 from cortex.cerebellum.state import PlanStep, ProjectBuildState
 from cortex.cerebellum.telemetry import activity_hub
 from cortex.cerebellum.templates import run_out_of_isolation_tests
+from cortex.cerebellum.tools_registry import ToolContext, build_tool_registry
 from cortex.hippocampus.kb_ingest import assert_safe_ingest_path
 from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
 from cortex.hippocampus.workspace import get_project_tree, resolve_confined_path
@@ -71,115 +72,6 @@ ALLOWED_EXECUTABLES = frozenset({
 BLOCKED_SUBCOMMANDS = {
     "git": frozenset({"push", "remote", "config", "credential"}),
 }
-
-CODING_TOOLS: list[dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "project_list_files",
-            "description": "List files inside the project workspace (or a relative subdirectory).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "subdir": {"type": "string", "description": "Optional relative subdirectory (default: root)"},
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "project_read_file",
-            "description": "Read a file inside the project workspace.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Relative file path inside the project"},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "project_write_file",
-            "description": "Create or overwrite a file inside the project workspace.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Relative file path inside the project"},
-                    "content": {"type": "string", "description": "Full file contents to write"},
-                },
-                "required": ["path", "content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "project_edit_file",
-            "description": "Replace an exact target snippet inside an existing project file.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Relative file path inside the project"},
-                    "target": {"type": "string", "description": "Exact existing text to replace"},
-                    "replacement": {"type": "string", "description": "Replacement text"},
-                },
-                "required": ["path", "target", "replacement"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "project_run_command",
-            "description": "Run an allowlisted dev/test command (e.g. 'uv run pytest -q', 'uv run ruff check .') inside the project directory.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "Command string (no shell pipes/redirects)"},
-                },
-                "required": ["command"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "kb_search",
-            "description": "Search the shared br.ai.n Knowledge Base (kb/) for reusable skills, tools, subagents, prompts, or docs.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Search keywords"},
-                    "kind": {"type": "string", "description": "Optional: skill, tool, subagent, prompt, doc"},
-                    "namespace": {"type": "string", "description": "Optional namespace filter"},
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "kb_save",
-            "description": "Save a reusable skill, tool, subagent definition, prompt, or doc into the shared br.ai.n Knowledge Base (kb/).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": "Concise title"},
-                    "content": {"type": "string", "description": "Markdown/code content"},
-                    "kind": {"type": "string", "description": "One of: skill, tool, subagent, prompt, doc"},
-                    "namespace": {"type": "string", "description": "Namespace (default: builder)"},
-                    "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional tags"},
-                },
-                "required": ["title", "content"],
-            },
-        },
-    },
-]
 
 # Pluggable LLM callback signature for dependency injection in tests:
 # async def llm_fn(messages, tools, decision) -> OpenAI chat.completion dict
@@ -305,98 +197,187 @@ async def run_safe_project_command(
     }
 
 
+@build_tool_registry.register(
+    "project_list_files",
+    description="List files inside the project workspace (or a relative subdirectory).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "subdir": {"type": "string", "description": "Optional relative subdirectory (default: root)"},
+        },
+    },
+)
+async def _tool_list_files(args: dict[str, Any], ctx: ToolContext) -> str:
+    subdir = str(args.get("subdir") or "").strip()
+    target = _safe_project_path(ctx.project_dir, subdir) if subdir else Path(ctx.project_dir).resolve()
+    if not target.is_dir():
+        return f"Error: Directory not found: {subdir or '.'}"
+    return get_project_tree(str(target)) or "(empty directory)"
+
+
+@build_tool_registry.register(
+    "project_read_file",
+    description="Read a file inside the project workspace.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Relative file path inside the project"},
+        },
+        "required": ["path"],
+    },
+)
+async def _tool_read_file(args: dict[str, Any], ctx: ToolContext) -> str:
+    rel = str(args.get("path") or "").strip()
+    p = _safe_project_path(ctx.project_dir, rel)
+    if not p.is_file():
+        return f"Error: File not found: {rel}"
+    text = p.read_text(encoding="utf-8", errors="replace")
+    if len(text) > 12000:
+        text = text[:12000] + "\n... [truncated]"
+    return text
+
+
+@build_tool_registry.register(
+    "project_write_file",
+    description="Create or overwrite a file inside the project workspace.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Relative file path inside the project"},
+            "content": {"type": "string", "description": "Full file contents to write"},
+        },
+        "required": ["path", "content"],
+    },
+)
+async def _tool_write_file(args: dict[str, Any], ctx: ToolContext) -> str:
+    rel = str(args.get("path") or "").strip()
+    content = str(args.get("content") or "")
+    p = _safe_project_path(ctx.project_dir, rel)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+    rel_norm = str(p.relative_to(Path(ctx.project_dir).resolve()))
+    ctx.touched_files.add(rel_norm)
+    return f"Wrote {len(content)} chars to {rel_norm}."
+
+
+@build_tool_registry.register(
+    "project_edit_file",
+    description="Replace an exact target snippet inside an existing project file.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Relative file path inside the project"},
+            "target": {"type": "string", "description": "Exact existing text to replace"},
+            "replacement": {"type": "string", "description": "Replacement text"},
+        },
+        "required": ["path", "target", "replacement"],
+    },
+)
+async def _tool_edit_file(args: dict[str, Any], ctx: ToolContext) -> str:
+    rel = str(args.get("path") or "").strip()
+    target_text = str(args.get("target") or "")
+    replacement = str(args.get("replacement") or "")
+    p = _safe_project_path(ctx.project_dir, rel)
+    if not p.is_file():
+        return f"Error: File not found: {rel}"
+    current = p.read_text(encoding="utf-8")
+    if not target_text or target_text not in current:
+        return f"Error: Target text not found in {rel}."
+    updated = current.replace(target_text, replacement, 1)
+    p.write_text(updated, encoding="utf-8")
+    rel_norm = str(p.relative_to(Path(ctx.project_dir).resolve()))
+    ctx.touched_files.add(rel_norm)
+    return f"Updated {rel_norm}."
+
+
+@build_tool_registry.register(
+    "project_run_command",
+    description="Run an allowlisted dev/test command (e.g. 'uv run pytest -q', 'uv run ruff check .') inside the project directory.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "description": "Command string (no shell pipes/redirects)"},
+        },
+        "required": ["command"],
+    },
+)
+async def _tool_run_command(args: dict[str, Any], ctx: ToolContext) -> str:
+    cmd = str(args.get("command") or "").strip()
+    res = await run_safe_project_command(ctx.project_dir, cmd)
+    prefix = "OK" if res["ok"] else f"FAILED (exit {res['returncode']})"
+    return f"[{prefix}]\n{res['output']}"
+
+
+@build_tool_registry.register(
+    "kb_search",
+    description="Search the shared br.ai.n Knowledge Base (kb/) for reusable skills, tools, subagents, prompts, or docs.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Search keywords"},
+            "kind": {"type": "string", "description": "Optional: skill, tool, subagent, prompt, doc"},
+            "namespace": {"type": "string", "description": "Optional namespace filter"},
+        },
+        "required": ["query"],
+    },
+)
+async def _tool_kb_search(args: dict[str, Any], _ctx: ToolContext) -> str:
+    query = str(args.get("query") or "").strip()
+    kind = str(args.get("kind") or "").strip() or None
+    namespace = str(args.get("namespace") or "").strip() or None
+    hits = kb_store.search(query, namespace=namespace, kind=kind, limit=6)
+    if not hits:
+        return f"No KB entries found for '{query}'."
+    return "\n\n".join(f"### {h.namespace}/{h.kind}/{h.id} — {h.title}\n{h.content[:1200]}" for h in hits)
+
+
+@build_tool_registry.register(
+    "kb_save",
+    description="Save a reusable skill, tool, subagent definition, prompt, or doc into the shared br.ai.n Knowledge Base (kb/).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "Concise title"},
+            "content": {"type": "string", "description": "Markdown/code content"},
+            "kind": {"type": "string", "description": "One of: skill, tool, subagent, prompt, doc"},
+            "namespace": {"type": "string", "description": "Namespace (default: builder)"},
+            "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional tags"},
+        },
+        "required": ["title", "content"],
+    },
+)
+async def _tool_kb_save(args: dict[str, Any], _ctx: ToolContext) -> str:
+    title = str(args.get("title") or "").strip()
+    content = str(args.get("content") or "")
+    kind = str(args.get("kind") or "skill").strip().lower()
+    if kind not in VALID_KB_KINDS:
+        kind = "skill"
+    namespace = str(args.get("namespace") or "builder").strip() or "builder"
+    raw_tags = args.get("tags")
+    tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else ["builder"]
+    assert_no_inline_secrets({"title": title, "content": content})
+    entry = kb_store.put(
+        title=title,
+        content=content,
+        kind=kind,  # type: ignore[arg-type]
+        namespace=namespace,
+        tags=tags,
+        source="build-runner",
+    )
+    return f"Saved KB entry: {entry.namespace}/{entry.kind}/{entry.id}"
+
+
+CODING_TOOLS: list[dict[str, Any]] = build_tool_registry.openai_schemas()
+
+
 async def _dispatch_tool(
     tool_name: str,
     args: dict[str, Any],
     project_dir: str,
     touched_files: set[str],
 ) -> str:
-    """Execute one confined coding/KB tool call and return plain text output."""
-    try:
-        if tool_name == "project_list_files":
-            subdir = str(args.get("subdir") or "").strip()
-            target = _safe_project_path(project_dir, subdir) if subdir else Path(project_dir).resolve()
-            if not target.is_dir():
-                return f"Error: Directory not found: {subdir or '.'}"
-            return get_project_tree(str(target)) or "(empty directory)"
-
-        if tool_name == "project_read_file":
-            rel = str(args.get("path") or "").strip()
-            p = _safe_project_path(project_dir, rel)
-            if not p.is_file():
-                return f"Error: File not found: {rel}"
-            text = p.read_text(encoding="utf-8", errors="replace")
-            if len(text) > 12000:
-                text = text[:12000] + "\n... [truncated]"
-            return text
-
-        if tool_name == "project_write_file":
-            rel = str(args.get("path") or "").strip()
-            content = str(args.get("content") or "")
-            p = _safe_project_path(project_dir, rel)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
-            rel_norm = str(p.relative_to(Path(project_dir).resolve()))
-            touched_files.add(rel_norm)
-            return f"Wrote {len(content)} chars to {rel_norm}."
-
-        if tool_name == "project_edit_file":
-            rel = str(args.get("path") or "").strip()
-            target_text = str(args.get("target") or "")
-            replacement = str(args.get("replacement") or "")
-            p = _safe_project_path(project_dir, rel)
-            if not p.is_file():
-                return f"Error: File not found: {rel}"
-            current = p.read_text(encoding="utf-8")
-            if not target_text or target_text not in current:
-                return f"Error: Target text not found in {rel}."
-            updated = current.replace(target_text, replacement, 1)
-            p.write_text(updated, encoding="utf-8")
-            rel_norm = str(p.relative_to(Path(project_dir).resolve()))
-            touched_files.add(rel_norm)
-            return f"Updated {rel_norm}."
-
-        if tool_name == "project_run_command":
-            cmd = str(args.get("command") or "").strip()
-            res = await run_safe_project_command(project_dir, cmd)
-            prefix = "OK" if res["ok"] else f"FAILED (exit {res['returncode']})"
-            return f"[{prefix}]\n{res['output']}"
-
-        if tool_name == "kb_search":
-            query = str(args.get("query") or "").strip()
-            kind = str(args.get("kind") or "").strip() or None
-            namespace = str(args.get("namespace") or "").strip() or None
-            hits = kb_store.search(query, namespace=namespace, kind=kind, limit=6)
-            if not hits:
-                return f"No KB entries found for '{query}'."
-            lines = []
-            for h in hits:
-                lines.append(f"### {h.namespace}/{h.kind}/{h.id} — {h.title}\n{h.content[:1200]}")
-            return "\n\n".join(lines)
-
-        if tool_name == "kb_save":
-            title = str(args.get("title") or "").strip()
-            content = str(args.get("content") or "")
-            kind = str(args.get("kind") or "skill").strip().lower()
-            if kind not in VALID_KB_KINDS:
-                kind = "skill"
-            namespace = str(args.get("namespace") or "builder").strip() or "builder"
-            raw_tags = args.get("tags")
-            tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else ["builder"]
-            assert_no_inline_secrets({"title": title, "content": content})
-            entry = kb_store.put(
-                title=title,
-                content=content,
-                kind=kind,  # type: ignore[arg-type]
-                namespace=namespace,
-                tags=tags,
-                source="build-runner",
-            )
-            return f"Saved KB entry: {entry.namespace}/{entry.kind}/{entry.id}"
-
-        return f"Error: Unknown tool '{tool_name}'."
-    except (PermissionError, ValueError, OSError) as e:
-        return f"Error: {e}"
+    """Dispatch a tool call through the extensible `build_tool_registry`."""
+    return await build_tool_registry.dispatch(tool_name, args, ToolContext(project_dir=project_dir, touched_files=touched_files))
 
 
 async def _default_llm_call(
@@ -571,7 +552,7 @@ async def execute_coding_step(
             tool_calls_count=tool_calls_count,
         )
         try:
-            resp = await call_fn(messages, CODING_TOOLS, decision)
+            resp = await call_fn(messages, build_tool_registry.openai_schemas(), decision)
         except (PaidProviderError, httpx.HTTPError, RuntimeError, OSError) as e:
             err_msg = f"LLM execution failed ({model_label}): {e}"
             activity_hub.upsert_agent(

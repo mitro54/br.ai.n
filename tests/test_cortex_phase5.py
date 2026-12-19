@@ -12,11 +12,11 @@ from unittest.mock import AsyncMock, MagicMock
 from starlette.requests import Request
 
 import orchestrator
+from cortex.app import create_app
 from cortex.cerebellum import projects
 from cortex.hippocampus.openwebui_chats import OpenWebUIChatBridge
 from cortex.nerves.control import control_patch_config
 from cortex.nerves.telegram_bot import BrainTelegramBot, parse_allowed_ids
-from cortex.prefrontal.app import create_app
 from cortex.prefrontal.config import BrainConfig, invalidate_config_cache, save_config
 
 
