@@ -126,8 +126,10 @@ _managed_processes: dict[str, subprocess.Popen] = {}
 _managed_cmds: dict[str, list[str]] = {}
 # Locks to prevent multiple concurrent startups of the same llama-server.
 _llamacpp_locks: dict[str, asyncio.Lock] = {}
-# Events to signal when a llama-server is healthy and ready for requests.
+# Events to signal when a llama-server is healthy and ready for requests (or failed).
 _llamacpp_ready_events: dict[str, asyncio.Event] = {}
+# Startup failure messages keyed by model name so waiters fail fast instead of timing out.
+_llamacpp_startup_errors: dict[str, str] = {}
 # Debounce timer for !build commands to prevent duplicate triggers from client retries.
 _last_build_trigger_time = 0.0
 
@@ -522,7 +524,7 @@ async def _start_llamacpp_server(config: dict):
             proc = _managed_processes[model]
             same_cmd = _managed_cmds.get(model) == cmd
             if proc.poll() is None and same_cmd:
-                if ready_event.is_set():
+                if ready_event.is_set() and not _llamacpp_startup_errors.get(model):
                     logger.info(f"llama.cpp: {model} is already running and ready.")
                     return
                 logger.info(f"llama.cpp: {model} is already starting. Waiting for readiness...")
@@ -535,6 +537,7 @@ async def _start_llamacpp_server(config: dict):
         if model not in _managed_processes:
             logger.info(f"llama.cpp: Starting: {' '.join(cmd)}")
             ready_event.clear()
+            _llamacpp_startup_errors.pop(model, None)
 
             env = os.environ.copy()
             if "--flash-attn" not in cmd and "-fa" not in cmd:
@@ -545,39 +548,58 @@ async def _start_llamacpp_server(config: dict):
             _managed_processes[model] = proc
             _managed_cmds[model] = cmd
 
-            # Start background health-check task
-            asyncio.create_task(_poll_llamacpp_health(model, base_url, ready_event))
+            # Start background health-check task bound to this process instance
+            asyncio.create_task(_poll_llamacpp_health(model, proc, base_url, ready_event))
 
-    # Wait for the background task to signal readiness
+    # Wait for the background task to signal readiness (or early startup failure)
     # This happens OUTSIDE the lock, so other requests can enter and 'wait' for the same event
     try:
         await asyncio.wait_for(ready_event.wait(), timeout=120.0)
-        logger.info(f"llama.cpp: {model} is confirmed ready.")
     except TimeoutError:
         logger.error(f"llama.cpp: Timeout waiting for {model} readiness.")
         raise TimeoutError(f"Model startup timed out: {model}") from None
 
+    startup_error = _llamacpp_startup_errors.get(model)
+    if startup_error:
+        raise RuntimeError(startup_error)
 
-async def _poll_llamacpp_health(model: str, base_url: str, ready_event: asyncio.Event):
-    """Background task to poll a model's health and signal readiness."""
+    logger.info(f"llama.cpp: {model} is confirmed ready.")
+
+
+async def _poll_llamacpp_health(model: str, proc: subprocess.Popen, base_url: str, ready_event: asyncio.Event):
+    """Background task to poll a model's health and signal readiness (or early crash)."""
     deadline = time.time() + 120
     while time.time() < deadline:
-        # Verify the process is still running
-        if model in _managed_processes:
-            proc = _managed_processes[model]
-            if proc.poll() is not None:
-                logger.error(f"llama.cpp: Process for {model} died during startup (code {proc.returncode})")
-                return
+        # Abort if this process was superseded or stopped
+        if _managed_processes.get(model) is not proc:
+            return
+
+        # Fail fast if the subprocess exited during startup (e.g. CUDA OOM or bad CLI flags)
+        if proc.poll() is not None:
+            msg = (
+                f"llama-server for {model} died during startup (code {proc.returncode}). "
+                "Check llama-server.log (common cause: CUDA out of memory or invalid args)."
+            )
+            logger.error(f"llama.cpp: {msg}")
+            if _managed_processes.get(model) is proc:
+                _managed_processes.pop(model, None)
+                _managed_cmds.pop(model, None)
+                _llamacpp_startup_errors[model] = msg
+                ready_event.set()
+            return
 
         try:
             resp = await http_client.get(f"{base_url}/health", timeout=2.0)
+            if _managed_processes.get(model) is not proc:
+                return
             if resp.status_code == 200:
                 logger.info(f"llama.cpp: Background health-check passed for {model}")
+                _llamacpp_startup_errors.pop(model, None)
                 ready_event.set()
                 return
         except (httpx.HTTPError, OSError):
             pass
-        await asyncio.sleep(2.0)
+        await asyncio.sleep(0.5)
 
     logger.error(f"llama.cpp: Background health-check TIMED OUT for {model}")
 
@@ -597,6 +619,7 @@ async def _stop_llamacpp_server(config: dict):
             logger.info(f"llama.cpp: Stopped {model}")
         del _managed_processes[model]
     _managed_cmds.pop(model, None)
+    _llamacpp_startup_errors.pop(model, None)
     if model in _llamacpp_ready_events:
         _llamacpp_ready_events[model].clear()
 

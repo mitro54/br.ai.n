@@ -84,7 +84,7 @@ async def test_list_models_and_resolution():
     )
     show_data = json.loads(show_resp.body)
     assert "vision" in show_data["capabilities"]
-    assert show_data["model_info"]["llama.context_length"] == 102400
+    assert show_data["model_info"]["llama.context_length"] == q4v["ctx_size"]
 
     print("test_list_models_and_resolution passed!")
 
@@ -313,12 +313,47 @@ async def test_image_tool_call_triggers_vram_unload():
     print("test_image_tool_call_triggers_vram_unload passed!")
 
 
+async def test_llamacpp_startup_fails_fast_on_crash():
+    import time
+    from unittest.mock import patch
+
+    fake_proc = MagicMock()
+    fake_proc.poll.return_value = 1
+    fake_proc.returncode = 1
+
+    model_id = "/tmp/fake-oom-model.gguf"
+    cfg = {
+        "model": model_id,
+        "provider": "llamacpp",
+        "base_url": "http://localhost:18080",
+        "ctx_size": 4096,
+        "binary_path": "/usr/bin/false",
+        "args": [],
+    }
+
+    start = time.monotonic()
+    with patch.object(orchestrator.subprocess, "Popen", return_value=fake_proc):
+        try:
+            await orchestrator._start_llamacpp_server(cfg)
+            raise AssertionError("Expected RuntimeError when llama-server crashes on startup")
+        except RuntimeError as e:
+            assert "code 1" in str(e)
+    elapsed = time.monotonic() - start
+    assert elapsed < 2.0, f"Expected fail-fast startup error, took {elapsed:.2f}s"
+    assert model_id not in orchestrator._managed_processes
+    orchestrator._llamacpp_startup_errors.pop(model_id, None)
+    orchestrator._llamacpp_ready_events.pop(model_id, None)
+    orchestrator._llamacpp_locks.pop(model_id, None)
+    print("test_llamacpp_startup_fails_fast_on_crash passed!")
+
+
 async def main():
     await test_list_models_and_resolution()
     await test_stream_proxy_code_blocks_and_thinking()
     await test_stream_proxy_tool_calls_forwarding()
     test_adapt_body_normalizes_ollama_tool_history()
     await test_image_tool_call_triggers_vram_unload()
+    await test_llamacpp_startup_fails_fast_on_crash()
 
 
 if __name__ == "__main__":
