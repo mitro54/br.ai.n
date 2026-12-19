@@ -108,18 +108,18 @@ export function KnowledgeBase({ onToast }: Props) {
     mergeKinds.length > 0 ? sourceEntries.filter((e) => mergeKinds.includes(e.kind)) : sourceEntries
 
   return (
-    <div className="grid gap-6 lg:grid-cols-3">
-      <div className="space-y-4">
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+    <div className="grid gap-4 sm:gap-6 lg:grid-cols-3">
+      <div className="min-w-0 space-y-4">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 sm:p-4">
           <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-            <Plus className="h-4 w-4 text-cyan-400" /> Save Skill / Tool / Subagent / Doc
+            <Plus className="h-4 w-4 shrink-0 text-cyan-400" /> Save Skill / Tool / Subagent / Doc
           </h2>
           <div className="space-y-2">
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <select
                 value={kind}
                 onChange={(e) => setKind(e.target.value as KBEntry['kind'])}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
+                className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
               >
                 {ALL_KINDS.map((k) => (
                   <option key={k} value={k}>
@@ -132,7 +132,7 @@ export function KnowledgeBase({ onToast }: Props) {
                 onChange={(e) => setNamespace(e.target.value)}
                 list="kb-namespaces"
                 placeholder="namespace"
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
               />
             </div>
             <input
@@ -169,9 +169,9 @@ export function KnowledgeBase({ onToast }: Props) {
         </section>
 
         {/* Local Folder / File Ingest (great for pulled repos or doc folders) */}
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 sm:p-4">
           <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-white">
-            <FolderInput className="h-4 w-4 text-cyan-400" /> Ingest Local Folder / File
+            <FolderInput className="h-4 w-4 shrink-0 text-cyan-400" /> Ingest Local Folder / File
           </h2>
           <p className="mb-2.5 text-[11px] text-slate-400">
             Point to any pulled repo folder or file on Desktop (auto-skips <code>.env</code> &amp; secrets).
@@ -181,20 +181,20 @@ export function KnowledgeBase({ onToast }: Props) {
               value={localPath}
               onChange={(e) => setLocalPath(e.target.value)}
               placeholder="~/projects/my-repo/docs"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
+              className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
             />
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
               <input
                 value={localPathNs}
                 onChange={(e) => setLocalPathNs(e.target.value)}
                 list="kb-namespaces"
                 placeholder="namespace"
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                className="col-span-2 w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white sm:col-span-1 sm:py-1"
               />
               <select
                 value={localPathKind}
                 onChange={(e) => setLocalPathKind(e.target.value as KBEntry['kind'])}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white sm:py-1"
               >
                 {ALL_KINDS.map((k) => (
                   <option key={k} value={k}>
@@ -205,7 +205,7 @@ export function KnowledgeBase({ onToast }: Props) {
               <select
                 value={localIsDir ? 'dir' : 'file'}
                 onChange={(e) => setLocalIsDir(e.target.value === 'dir')}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white sm:py-1"
               >
                 <option value="dir">Folder</option>
                 <option value="file">Single File</option>
@@ -230,24 +230,24 @@ export function KnowledgeBase({ onToast }: Props) {
           </div>
         </section>
 
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 sm:p-4">
           <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-white">
-            <Globe className="h-4 w-4 text-emerald-400" /> Ingest Web Page (SSRF-Safe)
+            <Globe className="h-4 w-4 shrink-0 text-emerald-400" /> Ingest Web Page (SSRF-Safe)
           </h2>
           <div className="space-y-2">
             <input
               value={ingestUrl}
               onChange={(e) => setIngestUrl(e.target.value)}
               placeholder="https://docs.example.com/..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+              className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
             />
-            <div className="flex gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 value={ingestUrlNs}
                 onChange={(e) => setIngestUrlNs(e.target.value)}
                 list="kb-namespaces"
                 placeholder="namespace (web)"
-                className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white sm:w-28"
               />
               <button
                 onClick={async () => {
@@ -270,23 +270,23 @@ export function KnowledgeBase({ onToast }: Props) {
         </section>
 
         {/* Upgraded Selective KB Merge */}
-        <section className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+        <section className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 sm:p-4">
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-              <GitMerge className="h-4 w-4 text-violet-400" /> Selective KB Merge
+              <GitMerge className="h-4 w-4 shrink-0 text-violet-400" /> Selective KB Merge
             </h2>
             <p className="text-[11px] text-slate-400">
               Pull selected kinds or individual entries from one namespace into another with a dry-run diff preview.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-0.5 text-[10px] text-slate-400">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="flex min-w-0 flex-col gap-0.5 text-[10px] text-slate-400">
               <span className="uppercase tracking-wider">From Namespace</span>
               <select
                 value={mergeSrc}
                 onChange={(e) => setMergeSrc(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
+                className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
               >
                 <option value="">Select source...</option>
                 {namespaces.map((ns) => (
@@ -296,14 +296,14 @@ export function KnowledgeBase({ onToast }: Props) {
                 ))}
               </select>
             </label>
-            <label className="flex flex-col gap-0.5 text-[10px] text-slate-400">
+            <label className="flex min-w-0 flex-col gap-0.5 text-[10px] text-slate-400">
               <span className="uppercase tracking-wider">Into Namespace</span>
               <input
                 value={mergeDst}
                 onChange={(e) => setMergeDst(e.target.value)}
                 list="kb-namespaces"
                 placeholder="core"
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
               />
             </label>
           </div>
@@ -360,7 +360,7 @@ export function KnowledgeBase({ onToast }: Props) {
           )}
 
           {/* Conflict policy */}
-          <label className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+          <label className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span>On ID conflict:</span>
             <select
               value={mergeConflict}
@@ -418,13 +418,13 @@ export function KnowledgeBase({ onToast }: Props) {
         </datalist>
       </div>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-2">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-            <BookOpen className="h-4 w-4 text-cyan-400" /> Unified Knowledge Base
+      <section className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 sm:p-5 lg:col-span-2">
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-white sm:text-base">
+            <BookOpen className="h-4 w-4 shrink-0 text-cyan-400" /> Unified Knowledge Base
             <span className="text-xs font-normal text-slate-400">({entries.length} shown)</span>
           </h2>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap">
             <select
               value={filterNs}
               onChange={(e) => {
@@ -432,7 +432,7 @@ export function KnowledgeBase({ onToast }: Props) {
                 setFilterNs(next)
                 void load(query, next)
               }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+              className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 sm:w-auto"
             >
               <option value="">All namespaces</option>
               {namespaces.map((ns) => (
@@ -441,35 +441,37 @@ export function KnowledgeBase({ onToast }: Props) {
                 </option>
               ))}
             </select>
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void load(query, filterNs)
-              }}
-              placeholder="FTS5 full-text search..."
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
-            />
-            <button
-              onClick={() => void load(query, filterNs)}
-              className="flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-cyan-300 hover:bg-slate-700"
-            >
-              <Search className="h-3.5 w-3.5" /> Search
-            </button>
+            <div className="flex gap-2">
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void load(query, filterNs)
+                }}
+                placeholder="FTS5 full-text search..."
+                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+              />
+              <button
+                onClick={() => void load(query, filterNs)}
+                className="flex shrink-0 items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-cyan-300 hover:bg-slate-700"
+              >
+                <Search className="h-3.5 w-3.5" /> Search
+              </button>
+            </div>
           </div>
         </div>
 
         <div className="space-y-2.5">
           {entries.length === 0 && <p className="text-xs text-slate-500">No entries match your query yet.</p>}
           {entries.map((e) => (
-            <div key={`${e.namespace}/${e.kind}/${e.id}`} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-medium text-white">{e.title}</span>
-                <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+            <div key={`${e.namespace}/${e.kind}/${e.id}`} className="min-w-0 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <span className="min-w-0 break-words text-sm font-medium text-white">{e.title}</span>
+                <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
                   {e.namespace}/{e.kind}
                 </span>
               </div>
-              <p className="mt-1 text-xs text-slate-400">{e.summary}</p>
+              <p className="mt-1 break-words text-xs text-slate-400">{e.summary}</p>
             </div>
           ))}
         </div>

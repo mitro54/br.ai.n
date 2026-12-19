@@ -151,15 +151,19 @@ else:
         except (httpx.HTTPError, OSError):
             if not subpath:
                 html = (
-                    "<!doctype html><html><body style='font-family:system-ui;background:#020617;color:#e2e8f0;padding:2rem'>"
-                    "<h2>br.ai.n Dashboard — Desktop Offline</h2>"
-                    "<p>The Dashboard is not built locally on this Pi and the Desktop PC is currently asleep.</p>"
+                    "<!doctype html><html><head><meta charset='UTF-8'>"
+                    "<meta name='viewport' content='width=device-width,initial-scale=1.0'>"
+                    "<title>br.ai.n Dashboard — Desktop Offline</title></head>"
+                    "<body style='font-family:system-ui,-apple-system,sans-serif;background:#020617;color:#e2e8f0;margin:0;padding:1.25rem'>"
+                    "<div style='max-width:480px;margin:2rem auto;background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:1.5rem'>"
+                    "<h2 style='margin-top:0;font-size:1.25rem'>br.ai.n Dashboard — Desktop Offline</h2>"
+                    "<p style='color:#cbd5e1;font-size:0.95rem;line-height:1.5'>The Dashboard is not built locally on this Pi and the Desktop PC is currently asleep.</p>"
                     "<button onclick=\"fetch('/wake-desktop').then(r=>r.json()).then(d=>{document.getElementById('s').textContent=d.message||'Waking...';setTimeout(()=>location.reload(),8000)})\" "
-                    "style='background:#0891b2;color:#fff;border:0;padding:10px 16px;border-radius:8px;cursor:pointer;font-weight:600'>"
+                    "style='width:100%;background:#0891b2;color:#fff;border:0;padding:12px 16px;border-radius:8px;cursor:pointer;font-weight:600;font-size:0.95rem'>"
                     "Wake Desktop PC</button>"
-                    "<p id='s' style='color:#94a3b8;margin-top:1rem'></p>"
-                    "<p style='color:#64748b;font-size:0.85rem'>Tip: Run <code>cd dashboard &amp;&amp; npm install &amp;&amp; npm run build</code> on the Pi so the full Dashboard stays available even while Desktop sleeps.</p>"
-                    "</body></html>"
+                    "<p id='s' style='color:#94a3b8;margin-top:1rem;font-size:0.9rem'></p>"
+                    "<p style='color:#64748b;font-size:0.8rem;line-height:1.5;word-break:break-word'>Tip: Run <code>cd dashboard &amp;&amp; npm install &amp;&amp; npm run build</code> on the Pi so the full Dashboard stays available even while Desktop sleeps.</p>"
+                    "</div></body></html>"
                 )
                 return Response(content=html, status_code=503, media_type="text/html")
             return JSONResponse(

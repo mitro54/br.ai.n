@@ -206,19 +206,19 @@ export function RoutingMatrix({ onToast }: Props) {
   if (!routing) return <div className="text-sm text-slate-400">Loading routing policy matrix...</div>
 
   return (
-    <div className="grid gap-6 xl:grid-cols-12">
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 xl:col-span-7">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-              <Cpu className="h-4 w-4 text-cyan-400" /> Subsystem Routing Policy &amp; Models
+    <div className="grid gap-4 sm:gap-6 xl:grid-cols-12">
+      <section className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 sm:p-5 xl:col-span-7">
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-white sm:text-base">
+              <Cpu className="h-4 w-4 shrink-0 text-cyan-400" /> Subsystem Routing Policy &amp; Models
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="mt-0.5 text-xs text-slate-400">
               Assign a policy tier plus specific local &amp; paid models per subsystem. Leave blank to inherit defaults.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <label className="flex flex-col rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-[10px] text-slate-400">
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
+            <label className="flex min-w-0 flex-col rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-[10px] text-slate-400">
               <span className="uppercase tracking-wider">Default Paid</span>
               <select
                 value={routing.default_paid_provider}
@@ -228,7 +228,7 @@ export function RoutingMatrix({ onToast }: Props) {
                     `Default paid provider -> ${e.target.value}`,
                   )
                 }
-                className="bg-transparent font-mono text-xs text-violet-300 focus:outline-none"
+                className="w-full min-w-0 bg-transparent font-mono text-xs text-violet-300 focus:outline-none"
               >
                 {routing.paid_providers.map((p) => (
                   <option key={p.name} value={p.name} className="bg-slate-900 text-slate-100">
@@ -268,20 +268,20 @@ export function RoutingMatrix({ onToast }: Props) {
             )
 
             return (
-              <div key={sub} className="space-y-2 py-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
+              <div key={sub} className="space-y-2.5 py-3">
+                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                  <div className="min-w-0">
                     <span className="font-mono text-xs font-semibold text-slate-100">{sub}</span>
                     {SUBSYSTEM_HINTS[sub] && (
-                      <span className="ml-2 text-[11px] text-slate-500">{SUBSYSTEM_HINTS[sub]}</span>
+                      <span className="block text-[11px] text-slate-500 sm:ml-2 sm:inline">{SUBSYSTEM_HINTS[sub]}</span>
                     )}
                   </div>
-                  <div className="flex rounded-lg bg-slate-950 p-0.5 ring-1 ring-slate-800">
+                  <div className="grid w-full grid-cols-3 rounded-lg bg-slate-950 p-0.5 ring-1 ring-slate-800 sm:inline-flex sm:w-auto">
                     {TIERS.map((t) => (
                       <button
                         key={t.id}
                         onClick={() => void setPolicy(sub, t.id)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                        className={`rounded-md px-1.5 py-1.5 text-center text-[11px] font-medium transition sm:px-2.5 sm:py-1 sm:text-xs ${
                           currentTier === t.id ? t.color : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
@@ -294,7 +294,7 @@ export function RoutingMatrix({ onToast }: Props) {
                 <div className="grid gap-2 sm:grid-cols-3">
                   {/* Local model selector */}
                   <label
-                    className={`flex flex-col gap-0.5 text-[10px] ${
+                    className={`flex min-w-0 flex-col gap-0.5 text-[10px] ${
                       currentTier === 'paid_only' ? 'opacity-40' : 'text-slate-400'
                     }`}
                   >
@@ -302,7 +302,7 @@ export function RoutingMatrix({ onToast }: Props) {
                     <select
                       value={override.local_model}
                       onChange={(e) => void setSubsystemModel(sub, { local_model: e.target.value })}
-                      className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-emerald-200 focus:border-cyan-500 focus:outline-none"
+                      className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-2 py-1.5 font-mono text-[11px] text-emerald-200 focus:border-cyan-500 focus:outline-none sm:py-1"
                     >
                       <option value="">
                         Default ({sub === 'triage' ? routing.router_model : routing.default_local_expert})
@@ -317,7 +317,7 @@ export function RoutingMatrix({ onToast }: Props) {
 
                   {/* Paid provider selector */}
                   <label
-                    className={`flex flex-col gap-0.5 text-[10px] ${
+                    className={`flex min-w-0 flex-col gap-0.5 text-[10px] ${
                       currentTier === 'local_only' ? 'opacity-40' : 'text-slate-400'
                     }`}
                   >
@@ -330,7 +330,7 @@ export function RoutingMatrix({ onToast }: Props) {
                           paid_model: '',
                         })
                       }
-                      className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-violet-200 focus:border-cyan-500 focus:outline-none"
+                      className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-2 py-1.5 font-mono text-[11px] text-violet-200 focus:border-cyan-500 focus:outline-none sm:py-1"
                     >
                       <option value="">Default ({routing.default_paid_provider})</option>
                       {routing.paid_providers.map((p) => (
@@ -343,7 +343,7 @@ export function RoutingMatrix({ onToast }: Props) {
 
                   {/* Paid model selector */}
                   <label
-                    className={`flex flex-col gap-0.5 text-[10px] ${
+                    className={`flex min-w-0 flex-col gap-0.5 text-[10px] ${
                       currentTier === 'local_only' ? 'opacity-40' : 'text-slate-400'
                     }`}
                   >
@@ -351,7 +351,7 @@ export function RoutingMatrix({ onToast }: Props) {
                     <select
                       value={override.paid_model}
                       onChange={(e) => void setSubsystemModel(sub, { paid_model: e.target.value })}
-                      className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-cyan-200 focus:border-cyan-500 focus:outline-none"
+                      className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-950 px-2 py-1.5 font-mono text-[11px] text-cyan-200 focus:border-cyan-500 focus:outline-none sm:py-1"
                     >
                       <option value="">
                         Default ({providerInfo?.default_model ?? 'provider default'})
@@ -370,24 +370,26 @@ export function RoutingMatrix({ onToast }: Props) {
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 xl:col-span-5">
-        <div className="mb-1 flex items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-            <Cloud className="h-4 w-4 text-violet-400" /> Paid Providers &amp; Dynamic Catalogs
+      <section className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 sm:p-5 xl:col-span-5">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-white sm:text-base">
+            <Cloud className="h-4 w-4 shrink-0 text-violet-400" /> Paid Providers &amp; Dynamic Catalogs
           </h2>
           <button
             onClick={() => void syncAll()}
             disabled={syncingAll}
             title="Refresh all provider catalogs from live APIs and models.dev"
-            className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
             Sync All
           </button>
         </div>
-        <p className="mb-4 flex items-center gap-1.5 text-xs text-slate-400">
-          <ShieldAlert className="h-3.5 w-3.5 text-emerald-400" />
-          Keys stay in <code className="text-slate-300">.env</code>. Models &amp; pricing sync dynamically (provider API -&gt; models.dev).
+        <p className="mb-4 flex items-start gap-1.5 text-xs text-slate-400">
+          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          <span>
+            Keys stay in <code className="text-slate-300">.env</code>. Models &amp; pricing sync dynamically (provider API -&gt; models.dev).
+          </span>
         </p>
 
         <div className="space-y-3">
@@ -397,10 +399,10 @@ export function RoutingMatrix({ onToast }: Props) {
             return (
               <div
                 key={p.name}
-                className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/70 p-3"
+                className="min-w-0 space-y-2 rounded-lg border border-slate-800 bg-slate-950/70 p-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <span className="text-sm font-semibold capitalize text-white">{p.name}</span>
                     <button
                       onClick={() => {
@@ -408,14 +410,16 @@ export function RoutingMatrix({ onToast }: Props) {
                         setOpenKeyEditor(openKeyEditor === p.name ? null : p.name)
                       }}
                       title={`Write-only: saves ${p.api_key_env} strictly to Desktop .env`}
-                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition ${
+                      className={`inline-flex max-w-full items-center gap-1 truncate rounded px-1.5 py-0.5 text-[10px] transition ${
                         p.secret_configured
                           ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
                           : 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
                       }`}
                     >
-                      <KeyRound className="h-2.5 w-2.5" />
-                      {p.secret_configured ? `${p.api_key_env} ✓` : `Set ${p.api_key_env}`}
+                      <KeyRound className="h-2.5 w-2.5 shrink-0" />
+                      <span className="truncate">
+                        {p.secret_configured ? `${p.api_key_env} ✓` : `Set ${p.api_key_env}`}
+                      </span>
                     </button>
                     {p.catalog_source && p.catalog_source !== 'none' && (
                       <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] text-slate-400">
@@ -423,7 +427,7 @@ export function RoutingMatrix({ onToast }: Props) {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       onClick={() => void refreshProviderModels(p.name)}
                       disabled={refreshingProvider === p.name}
@@ -451,13 +455,11 @@ export function RoutingMatrix({ onToast }: Props) {
                 {/* Write-only API key editor (saves strictly to Desktop .env, never returned) */}
                 {openKeyEditor === p.name && (
                   <div className="space-y-1.5 rounded-md border border-cyan-500/30 bg-slate-900/90 p-2">
-                    <div className="flex items-center justify-between text-[10px] text-slate-400">
-                      <span>
-                        Write-only: saves <code className="text-cyan-300">{p.api_key_env}</code> strictly to Desktop{' '}
-                        <code className="text-slate-300">.env</code> (chmod 600)
-                      </span>
+                    <div className="text-[10px] text-slate-400">
+                      Write-only: saves <code className="break-all text-cyan-300">{p.api_key_env}</code> strictly to Desktop{' '}
+                      <code className="text-slate-300">.env</code> (chmod 600)
                     </div>
-                    <div className="flex gap-1.5">
+                    <div className="flex flex-col gap-1.5 sm:flex-row">
                       <input
                         type="password"
                         autoComplete="off"
@@ -469,36 +471,38 @@ export function RoutingMatrix({ onToast }: Props) {
                           }
                         }}
                         placeholder={p.secret_configured ? 'Enter new key to replace...' : `Paste ${p.api_key_env}...`}
-                        className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] text-white focus:border-cyan-500 focus:outline-none"
+                        className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-[11px] text-white focus:border-cyan-500 focus:outline-none sm:py-1"
                       />
-                      <button
-                        disabled={savingKey || !keyDraft.trim()}
-                        onClick={() => void saveApiKey(p.api_key_env, p.name)}
-                        className="rounded bg-cyan-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
-                      >
-                        Save
-                      </button>
-                      {p.secret_configured && (
+                      <div className="flex gap-1.5">
                         <button
-                          disabled={savingKey}
-                          onClick={() => void clearApiKey(p.api_key_env)}
-                          className="rounded border border-rose-800/60 bg-rose-950/50 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-900/60 disabled:opacity-50"
+                          disabled={savingKey || !keyDraft.trim()}
+                          onClick={() => void saveApiKey(p.api_key_env, p.name)}
+                          className="flex-1 rounded bg-cyan-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50 sm:flex-initial sm:py-1"
                         >
-                          Clear
+                          Save
                         </button>
-                      )}
+                        {p.secret_configured && (
+                          <button
+                            disabled={savingKey}
+                            onClick={() => void clearApiKey(p.api_key_env)}
+                            className="rounded border border-rose-800/60 bg-rose-950/50 px-2 py-1.5 text-[11px] text-rose-300 hover:bg-rose-900/60 disabled:opacity-50 sm:py-1"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
 
                 {/* Default model selector */}
                 <div className="grid gap-2 sm:grid-cols-12">
-                  <label className="flex flex-col gap-0.5 text-[10px] text-slate-400 sm:col-span-8">
+                  <label className="flex min-w-0 flex-col gap-0.5 text-[10px] text-slate-400 sm:col-span-8">
                     <span className="uppercase tracking-wider">Default Model</span>
                     <select
                       value={p.default_model}
                       onChange={(e) => void setProviderDefaultModel(p.name, e.target.value)}
-                      className="rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 focus:border-cyan-500 focus:outline-none"
+                      className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-900 px-2 py-1.5 font-mono text-[11px] text-slate-100 focus:border-cyan-500 focus:outline-none sm:py-1"
                     >
                       {models.map((m) => (
                         <option key={m} value={m}>
@@ -508,7 +512,7 @@ export function RoutingMatrix({ onToast }: Props) {
                     </select>
                   </label>
 
-                  <label className="flex flex-col gap-0.5 text-[10px] text-slate-400 sm:col-span-4">
+                  <label className="flex min-w-0 flex-col gap-0.5 text-[10px] text-slate-400 sm:col-span-4">
                     <span className="uppercase tracking-wider">Daily Cap ($)</span>
                     <div className="flex gap-1">
                       <input
@@ -524,14 +528,14 @@ export function RoutingMatrix({ onToast }: Props) {
                             void saveProviderBudget(p.name)
                           }
                         }}
-                        className="w-full rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 focus:border-cyan-500 focus:outline-none"
+                        className="w-full min-w-0 rounded-md border border-slate-800 bg-slate-900 px-2 py-1.5 font-mono text-[11px] text-slate-100 focus:border-cyan-500 focus:outline-none sm:py-1"
                       />
                     </div>
                   </label>
                 </div>
 
                 {/* Editable Base URL */}
-                <label className="flex flex-col gap-0.5 text-[10px] text-slate-500">
+                <label className="flex min-w-0 flex-col gap-0.5 text-[10px] text-slate-500">
                   <span className="uppercase tracking-wider">API Base URL</span>
                   <input
                     value={urlDrafts[p.name] ?? p.base_url}
@@ -544,13 +548,13 @@ export function RoutingMatrix({ onToast }: Props) {
                         void saveProviderUrl(p.name)
                       }
                     }}
-                    className="rounded border border-slate-800/80 bg-slate-900/60 px-2 py-0.5 font-mono text-[10px] text-slate-300 focus:border-cyan-500 focus:outline-none"
+                    className="w-full min-w-0 rounded border border-slate-800/80 bg-slate-900/60 px-2 py-1 font-mono text-[10px] text-slate-300 focus:border-cyan-500 focus:outline-none sm:py-0.5"
                   />
                 </label>
 
                 {/* Custom model ID input + spend footer */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div className="flex flex-1 items-center gap-1">
+                  <div className="flex min-w-0 flex-1 items-center gap-1">
                     <input
                       value={customDraft}
                       onChange={(e) =>
@@ -563,7 +567,7 @@ export function RoutingMatrix({ onToast }: Props) {
                         }
                       }}
                       placeholder="Custom model ID..."
-                      className="w-full max-w-[220px] rounded border border-slate-800/80 bg-slate-900/80 px-2 py-0.5 font-mono text-[11px] text-slate-300 placeholder:text-slate-600 focus:border-cyan-500 focus:outline-none"
+                      className="w-full min-w-0 rounded border border-slate-800/80 bg-slate-900/80 px-2 py-1 font-mono text-[11px] text-slate-300 placeholder:text-slate-600 focus:border-cyan-500 focus:outline-none sm:max-w-[220px] sm:py-0.5"
                     />
                     {customDraft.trim() && (
                       <button
@@ -571,13 +575,13 @@ export function RoutingMatrix({ onToast }: Props) {
                           void setProviderDefaultModel(p.name, customDraft)
                           setCustomModelDrafts((prev) => ({ ...prev, [p.name]: '' }))
                         }}
-                        className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-cyan-300 hover:bg-slate-700"
+                        className="shrink-0 rounded bg-slate-800 px-2 py-1 text-[10px] font-medium text-cyan-300 hover:bg-slate-700 sm:py-0.5"
                       >
                         Use
                       </button>
                     )}
                   </div>
-                  <span className="font-mono text-[10px] text-slate-500">
+                  <span className="shrink-0 font-mono text-[10px] text-slate-500">
                     ${p.today_usd.toFixed(3)} / ${p.daily_budget_usd.toFixed(2)} today
                   </span>
                 </div>

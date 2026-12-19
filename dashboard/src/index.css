@@ -3,3 +3,17 @@
 :root {
   color-scheme: dark;
 }
+
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+select,
+input,
+textarea {
+  touch-action: manipulation;
+}

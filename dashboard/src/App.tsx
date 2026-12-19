@@ -10,11 +10,11 @@ import type { NodeStatusResponse } from './types/cortex'
 
 type TabId = 'routing' | 'builds' | 'kb' | 'settings'
 
-const TABS: Array<{ id: TabId; label: string; icon: typeof Cpu }> = [
-  { id: 'routing', label: 'Routing & Paid Models', icon: Cpu },
-  { id: 'builds', label: 'Builds & Checkpoints', icon: Hammer },
-  { id: 'kb', label: 'Knowledge Base', icon: BookOpen },
-  { id: 'settings', label: 'Settings & Hardware', icon: Sliders },
+const TABS: Array<{ id: TabId; label: string; shortLabel: string; icon: typeof Cpu }> = [
+  { id: 'routing', label: 'Routing & Paid Models', shortLabel: 'Routing', icon: Cpu },
+  { id: 'builds', label: 'Builds & Checkpoints', shortLabel: 'Builds', icon: Hammer },
+  { id: 'kb', label: 'Knowledge Base', shortLabel: 'KB', icon: BookOpen },
+  { id: 'settings', label: 'Settings & Hardware', shortLabel: 'Settings', icon: Sliders },
 ]
 
 export default function App() {
@@ -42,23 +42,24 @@ export default function App() {
   }, [refreshStatus])
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen overflow-x-clip bg-slate-950 text-slate-100">
       <StatusBar status={status} onRefresh={() => void refreshStatus()} onToast={showToast} />
 
-      <main className="mx-auto max-w-7xl px-5 py-6">
-        <nav className="mb-6 flex flex-wrap gap-2 border-b border-slate-800/80 pb-3">
-          {TABS.map(({ id, label, icon: Icon }) => (
+      <main className="mx-auto max-w-7xl px-3 py-4 sm:px-5 sm:py-6">
+        <nav className="mb-5 grid grid-cols-2 gap-1.5 border-b border-slate-800/80 pb-3 sm:mb-6 sm:flex sm:flex-wrap sm:gap-2">
+          {TABS.map(({ id, label, shortLabel, icon: Icon }) => (
             <button
               key={id}
               onClick={() => setTab(id)}
-              className={`flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition sm:min-h-0 sm:justify-start sm:gap-2 sm:px-3.5 ${
                 tab === id
                   ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/40'
-                  : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+                  : 'bg-slate-900/40 text-slate-400 hover:bg-slate-900 hover:text-slate-200 sm:bg-transparent'
               }`}
             >
-              <Icon className="h-4 w-4" />
-              {label}
+              <Icon className="h-4 w-4 shrink-0" />
+              <span className="truncate sm:hidden">{shortLabel}</span>
+              <span className="hidden sm:inline">{label}</span>
             </button>
           ))}
         </nav>
@@ -70,7 +71,7 @@ export default function App() {
       </main>
 
       {toast && (
-        <div className="fixed right-5 bottom-5 z-50 rounded-lg border border-cyan-500/40 bg-slate-900/95 px-4 py-2.5 text-xs text-cyan-200 shadow-lg backdrop-blur">
+        <div className="fixed inset-x-3 bottom-3 z-50 break-words rounded-lg border border-cyan-500/40 bg-slate-900/95 px-4 py-2.5 text-xs text-cyan-200 shadow-lg backdrop-blur sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-md">
           {toast}
         </div>
       )}
