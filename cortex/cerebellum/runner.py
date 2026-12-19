@@ -74,6 +74,9 @@ class BuildRunner:
         task = self._active_tasks.get(project_name)
         return task is not None and not task.done()
 
+    def any_running(self) -> bool:
+        return any(not t.done() for t in self._active_tasks.values())
+
     async def execute_until_pause(
         self,
         project_name: str,
@@ -238,7 +241,9 @@ class BuildRunner:
         projects_dir: str | Path | None = None,
         stop_after_phase: int | None = None,
     ) -> asyncio.Task[ProjectBuildState]:
-        """Launch `execute_until_pause` in the background for non-blocking API/chat triggers."""
+        """Launch `execute_until_pause` in the background, preventing duplicate runs."""
+        if self.is_running(project_name):
+            raise RuntimeError(f"Build for '{project_name}' is already running.")
         task = asyncio.create_task(
             self.execute_until_pause(
                 project_name,

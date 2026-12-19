@@ -17,6 +17,8 @@ import mover
 from cortex.brainstem import host, vram
 from cortex.cerebellum import pipeline, planner, projects, runner
 from cortex.cerebellum.state import load_project_state, summarize_state_markdown
+from cortex.hippocampus import kb_ingest, kb_merge
+from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
 from cortex.hippocampus.workspace import (
     extract_message_text,
     get_bound_project_dir,
@@ -306,7 +308,7 @@ async def proxy_ollama(request: Request):
 
         maintenance_commands = [
             "!status", "!stop", "!move", "!build", "!lock", "!unlock", "!doctor",
-            "!screen", "!gui", "!shutdown", "!scan", "!routing",
+            "!screen", "!gui", "!shutdown", "!scan", "!routing", "!kb",
             "!projects", "!plan", "!approve", "!pause", "!resume", "!redirect", "!promote", "!inspect",
         ]
         is_maintenance_followup = False
@@ -494,16 +496,112 @@ async def proxy_ollama(request: Request):
                 return command_response(summarize_state_markdown(st), is_streaming, is_native)
             except ValueError as e:
                 return command_response(f"⚠️ {e}", is_streaming, is_native)
+        elif prompt_lower.startswith("!kb"):
+            raw = extract_message_text(messages[-1].get("content")).strip()
+            tokens = raw.split(None, 2)
+            sub = tokens[1].lower() if len(tokens) > 1 else "list"
+            rest = tokens[2].strip() if len(tokens) > 2 else ""
+
+            if sub == "list":
+                ns = rest or None
+                entries = kb_store.list_entries(namespace=ns)
+                namespaces = kb_store.list_namespaces()
+                if not entries:
+                    return command_response(
+                        f"📚 **Knowledge Base is empty** (namespaces: `{namespaces or ['none']}`).\n"
+                        "Try `!kb save skill MySkill :: instructions...` or `!kb ingest https://...`.",
+                        is_streaming,
+                        is_native,
+                    )
+                lines = [f"📚 **Knowledge Base (`{len(entries)}` entries, namespaces: {', '.join(namespaces)}):**\n"]
+                for e in entries[:25]:
+                    lines.append(f"- `{e.namespace}/{e.kind}/{e.id}` — **{e.title}**")
+                return command_response("\n".join(lines), is_streaming, is_native)
+
+            if sub == "search" and rest:
+                hits = kb_store.search(rest, limit=10)
+                if not hits:
+                    return command_response(f"🔎 No KB matches for `{rest}`.", is_streaming, is_native)
+                lines = [f"🔎 **KB Search (`{rest}`):**\n"]
+                for e in hits:
+                    lines.append(f"- `{e.namespace}/{e.kind}/{e.id}` — **{e.title}**: {e.summary[:120]}")
+                return command_response("\n".join(lines), is_streaming, is_native)
+
+            if sub == "save" and "::" in rest:
+                head, body_txt = rest.split("::", 1)
+                head_parts = head.strip().split(None, 1)
+                if len(head_parts) < 2 or head_parts[0].lower() not in VALID_KB_KINDS:
+                    return command_response(
+                        f"Usage: `!kb save <{'|'.join(sorted(VALID_KB_KINDS))}> <title> :: <content>`",
+                        is_streaming,
+                        is_native,
+                    )
+                saved = kb_store.put(
+                    title=head_parts[1].strip(),
+                    content=body_txt.strip(),
+                    kind=head_parts[0].lower(),  # type: ignore[arg-type]
+                    source="chat",
+                )
+                return command_response(
+                    f"✅ Saved to KB: `{saved.namespace}/{saved.kind}/{saved.id}` (**{saved.title}**).",
+                    is_streaming,
+                    is_native,
+                )
+
+            if sub == "ingest" and rest.startswith(("http://", "https://")):
+                try:
+                    entry = await kb_ingest.ingest_web_url(rest.split()[0])
+                    return command_response(
+                        f"🌐 Ingested into KB: `{entry.namespace}/{entry.kind}/{entry.id}` (**{entry.title}**).",
+                        is_streaming,
+                        is_native,
+                    )
+                except (ValueError, RuntimeError) as e:
+                    return command_response(f"⚠️ **KB Ingest failed:** {e}", is_streaming, is_native)
+
+            if sub == "merge":
+                m_parts = rest.split()
+                if len(m_parts) < 2:
+                    return command_response("Usage: `!kb merge <source_ns> <target_ns> [--apply]`", is_streaming, is_native)
+                dry_run = "--apply" not in m_parts
+                try:
+                    m_res = kb_merge.merge_knowledge_bases(m_parts[0], m_parts[1], dry_run=dry_run)
+                    mode_lbl = "DRY-RUN Preview" if dry_run else "Applied"
+                    return command_response(
+                        f"🔀 **KB Merge ({mode_lbl}):** `{m_res['source_namespace']}` → `{m_res['target_namespace']}`\n"
+                        f"- Added: `{len(m_res['added'])}` | Skipped: `{len(m_res['skipped'])}` | Unchanged: `{len(m_res['unchanged'])}`",
+                        is_streaming,
+                        is_native,
+                    )
+                except ValueError as e:
+                    return command_response(f"⚠️ **KB Merge failed:** {e}", is_streaming, is_native)
+
+            return command_response(
+                "📚 **KB Commands:** `!kb list [ns]` | `!kb search <query>` | `!kb save <kind> <title> :: <content>` | "
+                "`!kb ingest <url>` | `!kb merge <src> <dst> [--apply]`",
+                is_streaming,
+                is_native,
+            )
 
     # 3.5 Direct Paid Provider Fast Path (no GPU lock or local VRAM unload needed!)
     explicit_paid_cfg = await resolve_dropdown_model(requested_model) if (is_explicit_model and not is_background_task) else None
     is_paid_bang = (not is_background_task) and any(kw in prompt_lower for kw in ("!paid", "!escalate"))
-    if (explicit_paid_cfg and explicit_paid_cfg.get("provider") == "paid") or is_paid_bang:
+    auto_paid_decision = (
+        resolve_route("chat_general")
+        if (not is_explicit_model and not is_background_task and not is_paid_bang)
+        else None
+    )
+    use_auto_paid = auto_paid_decision is not None and auto_paid_decision.target == "paid"
+
+    if (explicit_paid_cfg and explicit_paid_cfg.get("provider") == "paid") or is_paid_bang or use_auto_paid:
         paid_provider_name: str | None = None
         paid_model_id: str | None = None
         if explicit_paid_cfg and explicit_paid_cfg.get("provider") == "paid":
             paid_provider_name = explicit_paid_cfg.get("paid_provider")
             paid_model_id = explicit_paid_cfg.get("model")
+        elif use_auto_paid and auto_paid_decision is not None:
+            paid_provider_name = auto_paid_decision.provider_name
+            paid_model_id = auto_paid_decision.model
         else:
             decision = resolve_route("chat_coding", force_paid=True)
             if decision.target != "paid" or not decision.provider_name:
@@ -516,10 +614,20 @@ async def proxy_ollama(request: Request):
             paid_provider_name = decision.provider_name
             paid_model_id = decision.model
 
+        # Strip `!paid` / `!escalate` command prefix cleanly before forwarding
+        paid_messages = list(messages)
+        if is_paid_bang and paid_messages and isinstance(paid_messages[-1].get("content"), str):
+            last_copy = dict(paid_messages[-1])
+            for prefix_tok in ("!paid", "!escalate"):
+                if last_copy["content"].lower().startswith(prefix_tok):
+                    last_copy["content"] = last_copy["content"][len(prefix_tok):].strip()
+                    break
+            paid_messages[-1] = last_copy
+
         try:
             paid_resp = await call_paid_chat(
                 paid_provider_name or "",
-                messages,
+                paid_messages,
                 model=paid_model_id,
                 tools=body.get("tools"),
             )

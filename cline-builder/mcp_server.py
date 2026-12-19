@@ -21,6 +21,52 @@ from tools.fetch_page import fetch_and_clean
 from tools.kb_search import search_kb
 
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "http://searxng:8080")
+ORCHESTRATOR_URL = os.environ.get("ORCHESTRATOR_URL", "http://host.docker.internal:8000")
+
+
+def execute_brain_kb_search(query: str, kind: str = "", namespace: str = "") -> str:
+    """Query the unified Desktop br.ai.n Knowledge Base (skills, tools, subagents, docs)."""
+    params = {"q": query, "limit": 8}
+    if kind:
+        params["kind"] = kind
+    if namespace:
+        params["namespace"] = namespace
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.get(f"{ORCHESTRATOR_URL}/api/v1/control/kb", params=params)
+            if resp.status_code != 200:
+                return f"br.ai.n KB unavailable (HTTP {resp.status_code})."
+            entries = resp.json().get("entries", [])
+            if not entries:
+                return f"No br.ai.n KB entries matched '{query}'."
+            lines = [f"### br.ai.n Unified KB Results (`{query}`)\n"]
+            for e in entries:
+                lines.append(f"**{e['namespace']}/{e['kind']}/{e['id']} — {e['title']}**")
+                lines.append(f"{e.get('content', '')[:1200]}\n")
+            return "\n".join(lines)
+    except Exception as e:  # noqa: BLE001
+        return f"br.ai.n KB search error: {e}"
+
+
+def execute_brain_kb_save(title: str, content: str, kind: str = "skill", namespace: str = "builder", tags: list | None = None) -> str:
+    """Save a newly built skill, tool, subagent, or doc into the unified Desktop br.ai.n KB."""
+    payload = {
+        "title": title,
+        "content": content,
+        "kind": kind,
+        "namespace": namespace,
+        "tags": tags or ["builder"],
+        "source": "cline-builder",
+    }
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(f"{ORCHESTRATOR_URL}/api/v1/control/kb/entries", json=payload)
+            if resp.status_code != 200:
+                return f"Failed to save KB entry (HTTP {resp.status_code}): {resp.text[:200]}"
+            data = resp.json()
+            return f"Saved to br.ai.n KB: {data['namespace']}/{data['kind']}/{data['id']}"
+    except Exception as e:  # noqa: BLE001
+        return f"br.ai.n KB save error: {e}"
 
 
 def execute_web_search(query: str) -> str:
@@ -120,6 +166,34 @@ TOOLS = [
             },
             "required": ["query"]
         }
+    },
+    {
+        "name": "brain_kb_search",
+        "description": "Search the unified br.ai.n Knowledge Base for reusable skills, tools, subagents, prompts, and reference docs across the entire system.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search keywords"},
+                "kind": {"type": "string", "description": "Optional filter: skill, tool, subagent, prompt, or doc"},
+                "namespace": {"type": "string", "description": "Optional namespace filter"}
+            },
+            "required": ["query"]
+        }
+    },
+    {
+        "name": "brain_kb_save",
+        "description": "Save a new reusable skill, tool, subagent definition, prompt, or doc into the unified br.ai.n Knowledge Base for future builds and chats.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Concise title"},
+                "content": {"type": "string", "description": "Full skill instructions, Python tool code, subagent prompt, or documentation"},
+                "kind": {"type": "string", "description": "One of: skill, tool, subagent, prompt, doc"},
+                "namespace": {"type": "string", "description": "Target KB namespace (default: builder)"},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional search tags"}
+            },
+            "required": ["title", "content"]
+        }
     }
 ]
 
@@ -169,6 +243,20 @@ def handle_request(req: dict) -> dict | None:
         elif tool_name == "search_knowledge_base":
             query = args.get("query", "")
             result_text = search_kb(query)
+        elif tool_name == "brain_kb_search":
+            result_text = execute_brain_kb_search(
+                query=str(args.get("query", "")),
+                kind=str(args.get("kind", "")),
+                namespace=str(args.get("namespace", "")),
+            )
+        elif tool_name == "brain_kb_save":
+            result_text = execute_brain_kb_save(
+                title=str(args.get("title", "")),
+                content=str(args.get("content", "")),
+                kind=str(args.get("kind", "skill")),
+                namespace=str(args.get("namespace", "builder")),
+                tags=args.get("tags"),
+            )
         else:
             return {
                 "jsonrpc": "2.0",

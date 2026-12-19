@@ -533,7 +533,7 @@ def _classify_request(messages: list) -> str:
     desktop_commands = [
         "!build", "!move", "!lock", "!unlock", "!stop", "!status",
         "!logs", "!clone", "!doctor", "!expert", "!code", "!general",
-        "!screen", "!gui", "!shutdown", "!scan", "!paid", "!escalate", "!routing",
+        "!screen", "!gui", "!shutdown", "!scan", "!paid", "!escalate", "!routing", "!kb",
         "!projects", "!plan", "!approve", "!pause", "!resume", "!redirect", "!promote", "!inspect",
         "hey expert", "hey code"
     ]
@@ -861,10 +861,37 @@ async def control_spend_proxy():
         return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
 
 
+@app.get("/api/v1/control/kb")
+@app.api_route("/api/v1/control/kb/{subpath:path}", methods=["GET", "POST", "DELETE"])
+async def control_kb_proxy(request: Request, subpath: str = ""):
+    """Proxy unified Knowledge Base operations to the Desktop source of truth."""
+    if ".." in subpath.split("/"):
+        return JSONResponse(status_code=400, content={"error": "Invalid path traversal in subpath."})
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    suffix = f"/{subpath}" if subpath else ""
+    qs = f"?{request.url.query}" if request.url.query else ""
+    url = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/kb{suffix}{qs}"
+    try:
+        if request.method == "POST":
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeDecodeError):
+                body = {}
+            resp = await http_client.post(url, json=body, timeout=30.0)
+        else:
+            resp = await http_client.request(request.method, url, timeout=15.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+
+
 @app.get("/api/v1/control/projects")
 @app.api_route("/api/v1/control/projects/{subpath:path}", methods=["GET", "POST", "PATCH"])
 async def control_projects_proxy(request: Request, subpath: str = ""):
     """Proxy project, Action Plan, checkpoint, pause/redirect & promote calls to Desktop."""
+    if ".." in subpath.split("/"):
+        return JSONResponse(status_code=400, content={"error": "Invalid path traversal in subpath."})
     if http_client is None:
         return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
     suffix = f"/{subpath}" if subpath else ""

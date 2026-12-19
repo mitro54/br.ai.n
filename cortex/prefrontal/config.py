@@ -345,9 +345,15 @@ def _format_toml_value(val: Any) -> str:
     return json.dumps(val, ensure_ascii=False)
 
 
-def dump_config_toml(config: BrainConfig) -> str:
-    """Serialize a `BrainConfig` cleanly to TOML after verifying zero inline secrets."""
+def dump_config_toml(config: BrainConfig, *, include_presets: bool = False) -> str:
+    """Serialize a `BrainConfig` cleanly to TOML after verifying zero inline secrets.
+
+    By default `include_presets=False` omits `[models.presets]` so live `models.json`
+    presets remain authoritative unless explicitly overridden in `brain.toml`.
+    """
     data = config.model_dump()
+    if not include_presets and isinstance(data.get("models"), dict):
+        data["models"].pop("presets", None)
     assert_no_inline_secrets(data)
 
     lines: list[str] = [
@@ -381,10 +387,25 @@ def dump_config_toml(config: BrainConfig) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def save_config(config: BrainConfig, config_path: Path | None = None) -> Path:
+def save_config(
+    config: BrainConfig,
+    config_path: Path | None = None,
+    *,
+    include_presets: bool = False,
+) -> Path:
     """Atomically validate and write `brain.toml` (refusing any inline secrets)."""
     target = config_path or Path(os.getenv("BRAIN_CONFIG_PATH", str(DEFAULT_CONFIG_PATH)))
-    toml_text = dump_config_toml(config)
+    # Preserve inline presets if brain.toml already explicitly defined [models.presets]
+    keep_presets = include_presets
+    if not keep_presets and target.is_file():
+        try:
+            existing_raw = tomllib.loads(target.read_text(encoding="utf-8"))
+            if isinstance(existing_raw.get("models"), dict) and existing_raw["models"].get("presets"):
+                keep_presets = True
+        except (OSError, ValueError):
+            pass
+
+    toml_text = dump_config_toml(config, include_presets=keep_presets)
     # Round-trip sanity check with stdlib tomllib before replacing target
     parsed = tomllib.loads(toml_text)
     assert_no_inline_secrets(parsed)

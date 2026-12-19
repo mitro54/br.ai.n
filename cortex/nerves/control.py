@@ -16,6 +16,8 @@ from cortex.cerebellum import planner, projects, runner
 from cortex.cerebellum.pipeline import is_pipeline_active
 from cortex.cerebellum.state import load_project_state
 from cortex.cerebellum.templates import run_out_of_isolation_tests
+from cortex.hippocampus import kb_ingest, kb_merge, openwebui_sync
+from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
 from cortex.prefrontal.config import get_config
 from cortex.prefrontal.scanner import scan_hardware_and_models
 from cortex.synapses.paid import spend_tracker
@@ -33,7 +35,7 @@ router = APIRouter(prefix="/api/v1/control", tags=["control"])
 @router.get("/status")
 async def control_status():
     """Return structured Online/Busy/Offline status + GPU & GUI state."""
-    pipeline_running = await is_pipeline_active()
+    pipeline_running = runner.build_runner.any_running() or await is_pipeline_active()
     payload = await get_node_status(pipeline_active=pipeline_running)
     payload["version"] = __version__
     return JSONResponse(content=payload)
@@ -48,7 +50,7 @@ async def control_events(request: Request):
             while True:
                 if await request.is_disconnected():
                     break
-                pipeline_running = await is_pipeline_active()
+                pipeline_running = runner.build_runner.any_running() or await is_pipeline_active()
                 payload = await get_node_status(pipeline_active=pipeline_running)
                 payload["version"] = __version__
                 # Emit immediately on change or heartbeat every cycle
@@ -145,7 +147,7 @@ async def control_host_shutdown(request: Request):
             force = bool(body.get("force", False))
     except (ValueError, UnicodeDecodeError):
         pass
-    pipeline_running = await is_pipeline_active()
+    pipeline_running = runner.build_runner.any_running() or await is_pipeline_active()
     result = await host.shutdown_host(force=force, pipeline_active=pipeline_running)
     if result.get("blocked"):
         return JSONResponse(status_code=409, content=result)
@@ -292,6 +294,8 @@ async def control_approve_plan(name: str, request: Request):
         return JSONResponse(content=st.model_dump())
     except FileNotFoundError as e:
         return JSONResponse(status_code=404, content={"error": str(e)})
+    except RuntimeError as e:
+        return JSONResponse(status_code=409, content={"error": str(e)})
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
 
@@ -373,3 +377,168 @@ async def control_test_project(name: str):
         return JSONResponse(status_code=404, content={"error": f"Project '{name}' not found."})
     res = await run_out_of_isolation_tests(proj_dir)
     return JSONResponse(content=res)
+
+
+# =============================================================================
+# PHASE 4: UNIFIED KNOWLEDGE BASE (SKILLS, TOOLS, SUBAGENTS, DOCS, MERGE & SYNC)
+# =============================================================================
+
+
+@router.get("/kb")
+async def control_kb_list_or_search(
+    namespace: str | None = None,
+    kind: str | None = None,
+    tag: str | None = None,
+    q: str | None = None,
+    limit: int = 25,
+):
+    """List or full-text search entries in the unified br.ai.n Knowledge Base."""
+    if kind and kind not in VALID_KB_KINDS:
+        return JSONResponse(status_code=400, content={"error": f"Invalid kind '{kind}'."})
+    if q and q.strip():
+        entries = kb_store.search(q, namespace=namespace, kind=kind, limit=limit)
+    else:
+        entries = kb_store.list_entries(namespace=namespace, kind=kind, tag=tag)[:limit]
+    return JSONResponse(content={
+        "namespaces": kb_store.list_namespaces(),
+        "count": len(entries),
+        "entries": [e.model_dump() for e in entries],
+    })
+
+
+@router.post("/kb/entries")
+async def control_kb_put_entry(request: Request):
+    """Save a skill, tool, subagent, prompt, or document into the unified `kb/` store."""
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+
+    title = str(body.get("title") or "").strip()
+    content = str(body.get("content") or "")
+    kind = str(body.get("kind") or "doc").strip()
+    if not title or not content:
+        return JSONResponse(status_code=400, content={"error": "Fields 'title' and 'content' are required."})
+    if kind not in VALID_KB_KINDS:
+        return JSONResponse(status_code=400, content={"error": f"Invalid kind '{kind}'. Valid: {sorted(VALID_KB_KINDS)}"})
+
+    try:
+        entry = kb_store.put(
+            title=title,
+            content=content,
+            kind=kind,  # type: ignore[arg-type]
+            namespace=str(body.get("namespace") or "core"),
+            entry_id=body.get("id"),
+            summary=str(body.get("summary") or ""),
+            tags=list(body.get("tags") or []),
+            source=str(body.get("source") or "api"),
+            metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {},
+        )
+        return JSONResponse(content=entry.model_dump())
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.delete("/kb/entries/{namespace}/{kind}/{entry_id}")
+async def control_kb_delete_entry(namespace: str, kind: str, entry_id: str):
+    """Delete a KB entry by namespace, kind, and ID."""
+    try:
+        deleted = kb_store.delete(namespace, kind, entry_id)
+        if not deleted:
+            return JSONResponse(status_code=404, content={"error": "KB entry not found."})
+        return JSONResponse(content={"ok": True, "deleted": f"{namespace}/{kind}/{entry_id}"})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.post("/kb/ingest/url")
+async def control_kb_ingest_url(request: Request):
+    """Fetch a public web page (SSRF-safe) and ingest it into the Knowledge Base."""
+    try:
+        body = await request.json()
+        url = str(body.get("url") or "").strip()
+        if not url:
+            return JSONResponse(status_code=400, content={"error": "Field 'url' is required."})
+        entry = await kb_ingest.ingest_web_url(
+            url,
+            namespace=str(body.get("namespace") or "web"),
+            kind=str(body.get("kind") or "doc"),  # type: ignore[arg-type]
+            tags=list(body.get("tags") or []),
+            title=body.get("title"),
+        )
+        return JSONResponse(content=entry.model_dump())
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    except RuntimeError as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+@router.post("/kb/ingest/file")
+async def control_kb_ingest_file(request: Request):
+    """Ingest a local file or directory into the Knowledge Base (blocking secret files)."""
+    try:
+        body = await request.json()
+        raw_path = str(body.get("path") or "").strip()
+        if not raw_path:
+            return JSONResponse(status_code=400, content={"error": "Field 'path' is required."})
+
+        from pathlib import Path
+        target = Path(raw_path).expanduser().resolve()
+        kb_ingest.assert_safe_ingest_path(target)
+
+        ns = str(body.get("namespace") or "core")
+        kind = str(body.get("kind") or "doc")
+        tags = list(body.get("tags") or [])
+        if target.is_dir():
+            entries = await asyncio.to_thread(kb_ingest.ingest_local_directory, target, namespace=ns, kind=kind, tags=tags)  # type: ignore[arg-type]
+            return JSONResponse(content={"count": len(entries), "entries": [e.model_dump() for e in entries]})
+        entry = await asyncio.to_thread(kb_ingest.ingest_local_file, target, namespace=ns, kind=kind, tags=tags, title=body.get("title"))  # type: ignore[arg-type]
+        return JSONResponse(content=entry.model_dump())
+    except PermissionError as e:
+        return JSONResponse(status_code=403, content={"error": str(e)})
+    except FileNotFoundError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.post("/kb/merge")
+async def control_kb_merge(request: Request):
+    """Merge or cherry-pick entries from one KB namespace into another (supports dry_run preview)."""
+    try:
+        body = await request.json()
+        src = str(body.get("source_namespace") or "").strip()
+        dst = str(body.get("target_namespace") or "").strip()
+        if not src or not dst:
+            return JSONResponse(status_code=400, content={"error": "'source_namespace' and 'target_namespace' are required."})
+        res = kb_merge.merge_knowledge_bases(
+            src,
+            dst,
+            kinds=body.get("kinds"),
+            tags=body.get("tags"),
+            entry_ids=body.get("entry_ids"),
+            conflict_policy=body.get("conflict_policy", "skip"),
+            dry_run=bool(body.get("dry_run", False)),
+        )
+        return JSONResponse(content=res)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.post("/kb/openwebui/import")
+async def control_kb_openwebui_import(request: Request):
+    """Import Open WebUI tool/function/prompt JSON into the unified KB."""
+    try:
+        body = await request.json()
+        payload = body.get("items", body) if isinstance(body, dict) else body
+        ns = str(body.get("namespace", "openwebui")) if isinstance(body, dict) else "openwebui"
+        entries = openwebui_sync.import_openwebui_payload(payload, namespace=ns)
+        return JSONResponse(content={"imported": len(entries), "entries": [e.model_dump() for e in entries]})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.get("/kb/openwebui/export")
+async def control_kb_openwebui_export(namespace: str | None = None):
+    """Export br.ai.n skills, tools & prompts in Open WebUI-importable JSON format."""
+    return JSONResponse(content=openwebui_sync.export_to_openwebui_format(namespace=namespace))
