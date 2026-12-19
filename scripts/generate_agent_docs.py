@@ -45,7 +45,7 @@ def generate() -> dict[str, Path]:
     llms_txt = "\n".join([
         f"# br.ai.n ({__version__}) — LLM / Agent Context Index",
         "",
-        "> Modular neuroanatomical AI Control Plane (`cortex/`), part of the `hu.ma.n` platform.",
+        "> Modular local and hybrid AI orchestration system (`cortex/`).",
         "> Desktop is the source of truth (`brain.toml`); all secrets live strictly in `.env`.",
         "",
         "## Core Entrypoints & Specs",
@@ -62,6 +62,8 @@ def generate() -> dict[str, Path]:
         "- [docs/builds-and-swarms.md](docs/builds-and-swarms.md): Action Plans, checkpoints, pause/redirect & swarms",
         "- [docs/knowledge-base.md](docs/knowledge-base.md): Unified `kb/`, FTS5, Open WebUI sync & merge",
         "- [docs/interfaces.md](docs/interfaces.md): Open WebUI, Dashboard, Telegram & VS Code",
+        "- [docs/telegram-setup.md](docs/telegram-setup.md): Pi-hosted Telegram Bot setup & commands",
+        "- [docs/vscode-extension.md](docs/vscode-extension.md): VS Code Extension setup & usage",
         "- [docs/installation-and-testing.md](docs/installation-and-testing.md): Installer profiles & isolated E2E tests",
         "",
         "## Live HTTP Endpoints",

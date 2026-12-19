@@ -1,6 +1,6 @@
 # AGENTS.md — Agent-Optimized Guide to `br.ai.n` (`cortex/`)
 
-> Machine-first architecture contract for coding agents working on `br.ai.n` (a modular core organ of `hu.ma.n`).
+> Machine-first architecture contract for coding agents working on `br.ai.n` (`cortex/`).
 > Companion index: `llms.txt` | Schemas: `docs/schemas/brain_config.schema.json`, `docs/schemas/project_state.schema.json`.
 
 ## 1. Repository Map (Neuroanatomical Layout)

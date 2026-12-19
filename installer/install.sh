@@ -68,7 +68,7 @@ if [[ -z "$PROFILE" ]]; then
         PROFILE="dev"
     else
         echo "========================================================"
-        echo "🧠 br.ai.n · Cortex — Cross-Machine Installer (hu.ma.n)"
+        echo "🧠 br.ai.n · Cortex — Cross-Machine Installer"
         echo "========================================================"
         echo "Select installation profile:"
         echo "  1) standalone  — Single Desktop PC (GPU + Open WebUI + Dashboard)"
@@ -180,7 +180,7 @@ echo "========================================================"
 echo "🎉 br.ai.n · Cortex Installation Complete ($PROFILE)"
 echo "========================================================"
 echo "  Dashboard:  http://localhost:8000/dashboard (Desktop) or :8001/dashboard (Pi)"
-echo "  Docs/Agent: AGENTS.md | llms.txt | mkdocs serve"
+echo "  Docs/Agent: AGENTS.md | llms.txt | uvx zensical serve"
 echo "  Telegram:   ./start_telegram.sh (after setting TELEGRAM_BOT_TOKEN & TELEGRAM_ALLOWED_USER_IDS in .env)"
 if [[ "$PROFILE" == "worker" || "$PROFILE" == "standalone" ]]; then
     echo ""

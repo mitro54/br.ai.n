@@ -62,11 +62,14 @@ workflow_api.json
 /conversations/*
 /projects/*
 
-# Frontend & VS Code Extension build artifacts
+# Frontend, Docs & VS Code Extension build artifacts
 node_modules/
 dashboard/dist/
 vscode-extension/out/
+*.vsix
 *.tsbuildinfo
+site/
+.cache/
 
 # Multi-Agent Builder Pipeline
 .clinerules

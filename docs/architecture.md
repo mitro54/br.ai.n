@@ -1,6 +1,6 @@
 # Architecture & Neuroanatomy (`cortex/`)
 
-`br.ai.n` organizes every subsystem by its neuroanatomical counterpart so it integrates cleanly into `hu.ma.n`:
+`br.ai.n` organizes every subsystem under `cortex/` using neuroanatomical module boundaries:
 
 | Module | Role | Files |
 | :--- | :--- | :--- |

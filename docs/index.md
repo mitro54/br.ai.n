@@ -1,6 +1,6 @@
 # br.ai.n · Cortex
 
-**br.ai.n** is a modular, frontend-agnostic Personal AI Control Plane and the cognitive core organ of the larger **`hu.ma.n`** platform.
+**br.ai.n** is a modular local and hybrid AI orchestration system for model routing, hardware management, checkpointed build pipelines, and shared knowledge bases.
 
 ## Key Capabilities
 - **Neuroanatomical Modularity (`cortex/`):** Cohesive, reusable subsystems (`prefrontal`, `brainstem`, `synapses`, `thalamus`, `cerebellum`, `hippocampus`, `nerves`).
@@ -14,13 +14,17 @@
 
 ## Quickstart: How to Run Everything
 
-### 1. Browse These Docs Locally (MkDocs Material)
-You do not need to install MkDocs globally — run it straight through `uvx`:
+### 1. Browse These Docs Locally (Zensical)
+You do not need to install Zensical globally — run it straight through `uvx`:
 
 ```bash
-uvx --with mkdocs-material mkdocs serve -a 0.0.0.0:8008
+uvx zensical serve -a 0.0.0.0:8008
 ```
 Then open **`http://localhost:8008`** (or `http://<your-pc-ip>:8008` from another device).
+To build static HTML into `site/`:
+```bash
+uvx zensical build --strict
+```
 You can also read any page directly as Markdown in `docs/`, or point an AI coding agent to `AGENTS.md` and `llms.txt`.
 
 ### 2. Start Services

@@ -48,11 +48,8 @@ export function StatusBar({ status, onRefresh, onToast }: Props) {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base font-semibold tracking-tight text-white">br.ai.n · Cortex</h1>
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                hu.ma.n
-              </span>
             </div>
-            <p className="text-xs text-slate-400">Personal AI Control Plane & Automation Center</p>
+            <p className="text-xs text-slate-400">System Dashboard &amp; Build Automation</p>
           </div>
         </div>
 

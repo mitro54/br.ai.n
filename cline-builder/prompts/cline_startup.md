@@ -7,7 +7,10 @@
 #### 2. Research & Documentation Tools
 - **WEB & DOCS RESEARCH**: Use native MCP tool `searxng_web_search` or run `web-search "<query>"` in the terminal (uses private local SearXNG).
 - **PAGE FETCHING**: Use native MCP tool `fetch_web_page` or run `fetch-page "<url>"` in the terminal to inspect documentation.
-- **KNOWLEDGE BASE**: Use native MCP tool `search_knowledge_base` or run `kb-search "<query>"` to look up patterns in `.knowledge_base/`.
+- **LOCAL PROJECT KB**: Use native MCP tool `search_knowledge_base` or run `kb-search "<query>"` to look up patterns in `.knowledge_base/`.
+- **SHARED SYSTEM KB (SKILLS / TOOLS / SUBAGENTS)**:
+  - Before building from scratch, call MCP tool `brain_kb_search(query, kind)` (`kind`: `skill`, `tool`, `subagent`, `prompt`, `doc`) to reuse existing skills, tools, subagent definitions, and reference docs stored in the shared `br.ai.n` Knowledge Base (`kb/`).
+  - Whenever you author a reusable skill, utility tool, or specialized subagent prompt during a build, persist it via MCP tool `brain_kb_save(title, content, kind, namespace="builder", tags=[...])` so future builds, chats, and Open WebUI sessions can reuse it.
 - **FAST CODE SEARCH**: Use `rg` (ripgrep) and `fd` for ultra-fast, gitignore-aware file and pattern searching.
 
 #### 3. TDD-First & Probe Development Loop
