@@ -533,7 +533,7 @@ def _classify_request(messages: list) -> str:
     desktop_commands = [
         "!build", "!move", "!lock", "!unlock", "!stop", "!status",
         "!logs", "!clone", "!doctor", "!expert", "!code", "!general",
-        "!screen", "!gui", "!shutdown", "!scan",
+        "!screen", "!gui", "!shutdown", "!scan", "!paid", "!escalate", "!routing",
         "hey expert", "hey code"
     ]
     if any(cmd in last_content for cmd in desktop_commands):
@@ -829,6 +829,35 @@ async def control_status():
         "last_synced_at": cached.get("synced_at"),
         "desktop_url": DESKTOP_ORCHESTRATOR_URL,
     })
+
+
+@app.get("/api/v1/control/routing")
+@app.patch("/api/v1/control/routing")
+async def control_routing_proxy(request: Request):
+    """Proxy routing policy matrix GET/PATCH to the Desktop source of truth."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    try:
+        if request.method == "PATCH":
+            body = await request.json()
+            resp = await http_client.patch(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/routing", json=body, timeout=10.0)
+        else:
+            resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/routing", timeout=10.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+
+
+@app.get("/api/v1/control/spend")
+async def control_spend_proxy():
+    """Proxy daily paid-model spend telemetry to the Desktop."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    try:
+        resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/spend", timeout=10.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
 
 
 @app.get("/api/v1/control/hardware/scan")

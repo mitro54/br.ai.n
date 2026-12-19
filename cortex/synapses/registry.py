@@ -200,6 +200,18 @@ async def resolve_dropdown_model(requested_model: str) -> dict:
     cleaned = requested_model.strip()
     without_latest = cleaned[:-7] if cleaned.lower().endswith(":latest") else cleaned
 
+    # 0. Explicit Paid dropdown entry: `Paid: <provider>/<model>`
+    if cleaned.lower().startswith("paid:"):
+        spec = cleaned[5:].strip()
+        if "/" in spec:
+            prov_name, model_id = spec.split("/", 1)
+            return {
+                "provider": "paid",
+                "paid_provider": prov_name.strip().lower(),
+                "model": model_id.strip(),
+                "ctx_size": EXPERT_CTX,
+            }
+
     # 1. Exact or :latest-stripped match against configured presets
     for candidate in (cleaned, without_latest):
         if candidate in presets:

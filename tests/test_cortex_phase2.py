@@ -1,0 +1,212 @@
+"""Phase 2 tests: paid provider adapters, budget guard, routing policy matrix, and auto-escalation."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import orchestrator
+import router
+from cortex.prefrontal.config import BrainConfig, invalidate_config_cache, save_config
+from cortex.synapses import paid
+from cortex.synapses.registry import resolve_dropdown_model
+from cortex.thalamus.escalation import escalate_blocker, should_escalate
+from cortex.thalamus.policy import (
+    format_routing_markdown,
+    resolve_route,
+    update_routing_settings,
+)
+
+
+async def test_paid_adapters_openai_compat_and_anthropic_plus_budget():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "brain.toml"
+        spend_path = Path(tmpdir) / "spend.json"
+
+        cfg = BrainConfig()
+        cfg.paid_providers["deepseek"].enabled = True
+        cfg.paid_providers["deepseek"].daily_budget_usd = 0.05
+        cfg.paid_providers["anthropic"].enabled = True
+        cfg.paid_providers["anthropic"].daily_budget_usd = 5.0
+        save_config(cfg, config_path=cfg_path)
+
+        tracker = paid.SpendTracker(ledger_path=spend_path)
+
+        orig_cfg_env = os.environ.get("BRAIN_CONFIG_PATH")
+        orig_ds = os.environ.get("DEEPSEEK_API_KEY")
+        orig_anth = os.environ.get("ANTHROPIC_API_KEY")
+        os.environ["BRAIN_CONFIG_PATH"] = str(cfg_path)
+        os.environ["DEEPSEEK_API_KEY"] = "sk-fake-deepseek-key-1234567890"
+        os.environ["ANTHROPIC_API_KEY"] = "sk-ant-fake-key-1234567890abcdef"
+        invalidate_config_cache()
+
+        try:
+            # 1. DeepSeek (OpenAI-compatible Chinese provider)
+            ds_resp = MagicMock(status_code=200)
+            ds_resp.json.return_value = {
+                "id": "chatcmpl-ds",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "DeepSeek fix"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500},
+            }
+            mock_client = MagicMock()
+            mock_client.post = AsyncMock(return_value=ds_resp)
+            orchestrator.http_client = mock_client
+
+            out = await paid.call_paid_chat(
+                "deepseek",
+                [{"role": "user", "content": "Solve this"}],
+                tracker=tracker,
+            )
+            assert out["choices"][0]["message"]["content"] == "DeepSeek fix"
+            call_kwargs = mock_client.post.call_args.kwargs
+            assert call_kwargs["headers"]["Authorization"].startswith("Bearer sk-fake-deepseek")
+            assert tracker.get_today_spend_usd("deepseek") > 0
+
+            # 2. Anthropic native translation
+            anth_resp = MagicMock(status_code=200)
+            anth_resp.json.return_value = {
+                "id": "msg_123",
+                "content": [{"type": "text", "text": "Anthropic diagnosis"}],
+                "usage": {"input_tokens": 200, "output_tokens": 100},
+            }
+            mock_client.post = AsyncMock(return_value=anth_resp)
+            out_a = await paid.call_paid_chat(
+                "anthropic",
+                [{"role": "system", "content": "Be brief"}, {"role": "user", "content": "Debug"}],
+                tracker=tracker,
+            )
+            assert out_a["choices"][0]["message"]["content"] == "Anthropic diagnosis"
+            anth_kwargs = mock_client.post.call_args.kwargs
+            assert "x-api-key" in anth_kwargs["headers"]
+            assert anth_kwargs["json"]["system"] == "Be brief"
+
+            # 3. Budget cap enforcement
+            tracker.record("deepseek", "deepseek-reasoner", 0, 0, cost_usd=0.06)
+            try:
+                await paid.call_paid_chat("deepseek", [{"role": "user", "content": "Over budget"}], tracker=tracker)
+                raise AssertionError("Expected BudgetExceededError")
+            except paid.BudgetExceededError:
+                pass
+        finally:
+            if orig_cfg_env is None:
+                os.environ.pop("BRAIN_CONFIG_PATH", None)
+            else:
+                os.environ["BRAIN_CONFIG_PATH"] = orig_cfg_env
+            if orig_ds is None:
+                os.environ.pop("DEEPSEEK_API_KEY", None)
+            else:
+                os.environ["DEEPSEEK_API_KEY"] = orig_ds
+            if orig_anth is None:
+                os.environ.pop("ANTHROPIC_API_KEY", None)
+            else:
+                os.environ["ANTHROPIC_API_KEY"] = orig_anth
+            invalidate_config_cache()
+    print("test_paid_adapters_openai_compat_and_anthropic_plus_budget passed!")
+
+
+async def test_routing_policy_matrix_and_escalation():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "brain.toml"
+        spend_path = Path(tmpdir) / "spend.json"
+
+        cfg = BrainConfig()
+        save_config(cfg, config_path=cfg_path)
+
+        orig_cfg_env = os.environ.get("BRAIN_CONFIG_PATH")
+        orig_or = os.environ.get("OPENROUTER_API_KEY")
+        os.environ["BRAIN_CONFIG_PATH"] = str(cfg_path)
+        os.environ["OPENROUTER_API_KEY"] = "sk-or-v1-testkey1234567890abcdef"
+        invalidate_config_cache()
+
+        try:
+            # Update policy matrix via helper
+            snap = update_routing_settings(
+                {
+                    "default_paid_provider": "openrouter",
+                    "max_local_retries_before_escalate": 2,
+                    "policies": {
+                        "chat_general": "local_only",
+                        "builder_architect": "paid_only",
+                        "builder_unblocker": "auto_escalate",
+                    },
+                    "paid_providers": {"openrouter": {"enabled": True, "daily_budget_usd": 10.0}},
+                },
+                config_path=cfg_path,
+            )
+            assert snap["policies"]["builder_architect"] == "paid_only"
+
+            # local_only stays local even when escalated=True
+            d_local = resolve_route("chat_general", escalated=True)
+            assert d_local.target == "local"
+
+            # paid_only routes to paid automatically
+            d_paid = resolve_route("builder_architect")
+            assert d_paid.target == "paid"
+            assert d_paid.provider_name == "openrouter"
+
+            # should_escalate logic
+            esc_no, _ = should_escalate("builder_unblocker", retry_count=1)
+            assert esc_no is False
+            esc_yes, reason = should_escalate("builder_unblocker", retry_count=2)
+            assert esc_yes is True and "retry_threshold" in reason
+
+            # End-to-end escalate_blocker with mocked paid call
+            tracker = paid.SpendTracker(ledger_path=spend_path)
+            fake_paid = {
+                "choices": [{"message": {"content": "1. Root Cause: race condition\n2. Fix: add lock"}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 60},
+            }
+            with patch("cortex.thalamus.escalation.call_paid_chat", AsyncMock(return_value=fake_paid)):
+                res = await escalate_blocker(
+                    "Tests keep failing intermittently",
+                    error_log="AssertionError: lock held",
+                    subsystem="builder_unblocker",
+                    retry_count=2,
+                    tracker=tracker,
+                )
+                assert res.escalated is True
+                assert res.provider == "openrouter"
+                assert "Root Cause" in res.guidance
+
+            # Markdown formatter runs cleanly
+            md = format_routing_markdown()
+            assert "builder_architect" in md and "openrouter" in md
+        finally:
+            if orig_cfg_env is None:
+                os.environ.pop("BRAIN_CONFIG_PATH", None)
+            else:
+                os.environ["BRAIN_CONFIG_PATH"] = orig_cfg_env
+            if orig_or is None:
+                os.environ.pop("OPENROUTER_API_KEY", None)
+            else:
+                os.environ["OPENROUTER_API_KEY"] = orig_or
+            invalidate_config_cache()
+    print("test_routing_policy_matrix_and_escalation passed!")
+
+
+async def test_dropdown_paid_resolution_and_routes():
+    resolved = await resolve_dropdown_model("Paid: openrouter/anthropic/claude-sonnet-4")
+    assert resolved["provider"] == "paid"
+    assert resolved["paid_provider"] == "openrouter"
+    assert resolved["model"] == "anthropic/claude-sonnet-4"
+
+    for cmd in ("!paid solve this", "!escalate stuck", "!routing"):
+        assert router._classify_request([{"role": "user", "content": cmd}]) == "desktop"
+
+    paths = set(orchestrator.app.openapi()["paths"].keys())
+    for expected in ("/api/v1/control/routing", "/api/v1/control/spend", "/api/v1/control/escalate"):
+        assert expected in paths, f"Missing Phase 2 route: {expected}"
+    print("test_dropdown_paid_resolution_and_routes passed!")
+
+
+async def main():
+    await test_paid_adapters_openai_compat_and_anthropic_plus_budget()
+    await test_routing_policy_matrix_and_escalation()
+    await test_dropdown_paid_resolution_and_routes()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

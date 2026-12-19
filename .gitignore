@@ -34,6 +34,7 @@ gatekeeper-env/
 .env
 .desktop_models_cache.json
 .desktop_sync_snapshot.json
+.brain_spend.json
 
 # External Tools
 ComfyUI/

@@ -15,11 +15,14 @@ from cortex.brainstem.status import get_node_status
 from cortex.cerebellum.pipeline import is_pipeline_active
 from cortex.prefrontal.config import get_config
 from cortex.prefrontal.scanner import scan_hardware_and_models
+from cortex.synapses.paid import spend_tracker
 from cortex.synapses.registry import (
     discover_local_ggufs,
     discover_ollama_models,
     load_models_registry,
 )
+from cortex.thalamus.escalation import escalate_blocker
+from cortex.thalamus.policy import get_routing_matrix_snapshot, update_routing_settings
 
 router = APIRouter(prefix="/api/v1/control", tags=["control"])
 
@@ -152,3 +155,53 @@ async def control_hardware_scan():
     """Scan GPU VRAM, RAM, and GGUF models to recommend safe ctx_size & KV settings."""
     report = await scan_hardware_and_models()
     return JSONResponse(content=report)
+
+
+@router.get("/routing")
+async def control_get_routing():
+    """Return subsystem routing policy matrix (`local_only` / `auto_escalate` / `paid_only`) and paid providers."""
+    return JSONResponse(content=get_routing_matrix_snapshot())
+
+
+@router.patch("/routing")
+async def control_patch_routing(request: Request):
+    """Update routing policy tiers or paid provider toggles in `brain.toml` (secrets stay in `.env`)."""
+    try:
+        updates = await request.json()
+        if not isinstance(updates, dict):
+            return JSONResponse(status_code=400, content={"error": "Expected JSON object."})
+        updated = update_routing_settings(updates)
+        return JSONResponse(content=updated)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.get("/spend")
+async def control_spend():
+    """Return today's token & estimated USD spend vs daily caps per paid provider."""
+    return JSONResponse(content=spend_tracker.summary())
+
+
+@router.post("/escalate")
+async def control_escalate(request: Request):
+    """Escalate a blocker or complex problem to a paid model for a concise fix plan."""
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+
+    problem = str(body.get("problem") or "").strip()
+    if not problem:
+        return JSONResponse(status_code=400, content={"error": "Field 'problem' is required."})
+
+    result = await escalate_blocker(
+        problem_summary=problem,
+        error_log=str(body.get("error_log") or ""),
+        code_context=str(body.get("code_context") or ""),
+        subsystem=str(body.get("subsystem") or "builder_unblocker"),
+        retry_count=int(body.get("retry_count") or 0),
+        error_repeats=int(body.get("error_repeats") or 0),
+        force=bool(body.get("force", False)),
+        preferred_provider=body.get("provider"),
+    )
+    return JSONResponse(content=result.to_dict())

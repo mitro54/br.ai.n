@@ -29,6 +29,11 @@ from cortex.nerves.tools import handle_agentic_request
 from cortex.prefrontal.scanner import format_scan_markdown, scan_hardware_and_models
 from cortex.prefrontal.state import state
 from cortex.synapses.llamacpp import provider_load, stop_llamacpp_server
+from cortex.synapses.paid import (
+    PaidProviderError,
+    call_paid_chat,
+    list_configured_paid_providers,
+)
 from cortex.synapses.registry import (
     DEFAULT_EXPERT_MODEL,
     EXPERT_CTX,
@@ -47,6 +52,7 @@ from cortex.synapses.registry import (
     resolve_config,
     resolve_dropdown_model,
 )
+from cortex.thalamus.policy import format_routing_markdown, resolve_route
 from cortex.thalamus.stream import stream_proxy
 from cortex.thalamus.triage import analyze_request
 
@@ -145,6 +151,15 @@ async def list_models(request: Request):
             continue
         seen.add(gguf_label.lower())
         models_list.append(_entry(gguf_label, family="llamacpp", param_size="GGUF", quant="Local"))
+
+    for prov in list_configured_paid_providers():
+        if not prov["ready"]:
+            continue
+        label = f"Paid: {prov['name']}/{prov['default_model']}"
+        if label.lower() in seen:
+            continue
+        seen.add(label.lower())
+        models_list.append(_entry(label, family="paid", param_size="Cloud", quant=prov["name"]))
 
     if is_tags:
         return JSONResponse(content={"models": models_list})
@@ -290,7 +305,7 @@ async def proxy_ollama(request: Request):
 
         maintenance_commands = [
             "!status", "!stop", "!move", "!build", "!lock", "!unlock", "!doctor",
-            "!screen", "!gui", "!shutdown", "!scan",
+            "!screen", "!gui", "!shutdown", "!scan", "!routing",
         ]
         is_maintenance_followup = False
         if is_background_task and len(messages) >= 3:
@@ -387,6 +402,46 @@ async def proxy_ollama(request: Request):
             res = await host.shutdown_host(force=force, pipeline_active=pipeline_running)
             prefix = "⏻ " if res.get("ok") else "⚠️ "
             return command_response(f"{prefix}{res.get('message', '')}", is_streaming, is_native)
+        elif "!routing" in prompt_lower:
+            logger.info("Command: Routing policy matrix requested.")
+            return command_response(format_routing_markdown(), is_streaming, is_native)
+
+    # 3.5 Direct Paid Provider Fast Path (no GPU lock or local VRAM unload needed!)
+    explicit_paid_cfg = await resolve_dropdown_model(requested_model) if (is_explicit_model and not is_background_task) else None
+    is_paid_bang = (not is_background_task) and any(kw in prompt_lower for kw in ("!paid", "!escalate"))
+    if (explicit_paid_cfg and explicit_paid_cfg.get("provider") == "paid") or is_paid_bang:
+        paid_provider_name: str | None = None
+        paid_model_id: str | None = None
+        if explicit_paid_cfg and explicit_paid_cfg.get("provider") == "paid":
+            paid_provider_name = explicit_paid_cfg.get("paid_provider")
+            paid_model_id = explicit_paid_cfg.get("model")
+        else:
+            decision = resolve_route("chat_coding", force_paid=True)
+            if decision.target != "paid" or not decision.provider_name:
+                return command_response(
+                    f"⚠️ **Paid model unavailable:** `{decision.reason}`. "
+                    "Enable a paid provider in `brain.toml` and set its API key in `.env`.",
+                    is_streaming,
+                    is_native,
+                )
+            paid_provider_name = decision.provider_name
+            paid_model_id = decision.model
+
+        try:
+            paid_resp = await call_paid_chat(
+                paid_provider_name or "",
+                messages,
+                model=paid_model_id,
+                tools=body.get("tools"),
+            )
+            reply_text = (
+                (paid_resp.get("choices") or [{}])[0]
+                .get("message", {})
+                .get("content", "")
+            )
+            return command_response(reply_text, is_streaming, is_native)
+        except PaidProviderError as e:
+            return command_response(f"⚠️ **Paid provider error:** {e}", is_streaming, is_native)
 
     # 4. Request Orchestration
     try:
