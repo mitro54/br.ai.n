@@ -534,6 +534,7 @@ def _classify_request(messages: list) -> str:
         "!build", "!move", "!lock", "!unlock", "!stop", "!status",
         "!logs", "!clone", "!doctor", "!expert", "!code", "!general",
         "!screen", "!gui", "!shutdown", "!scan", "!paid", "!escalate", "!routing",
+        "!projects", "!plan", "!approve", "!pause", "!resume", "!redirect", "!promote", "!inspect",
         "hey expert", "hey code"
     ]
     if any(cmd in last_content for cmd in desktop_commands):
@@ -855,6 +856,28 @@ async def control_spend_proxy():
         return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
     try:
         resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/spend", timeout=10.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+
+
+@app.get("/api/v1/control/projects")
+@app.api_route("/api/v1/control/projects/{subpath:path}", methods=["GET", "POST", "PATCH"])
+async def control_projects_proxy(request: Request, subpath: str = ""):
+    """Proxy project, Action Plan, checkpoint, pause/redirect & promote calls to Desktop."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    suffix = f"/{subpath}" if subpath else ""
+    url = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/projects{suffix}"
+    try:
+        if request.method in ("POST", "PATCH"):
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeDecodeError):
+                body = {}
+            resp = await http_client.request(request.method, url, json=body, timeout=120.0)
+        else:
+            resp = await http_client.get(url, timeout=15.0)
         return JSONResponse(status_code=resp.status_code, content=resp.json())
     except (httpx.HTTPError, OSError, ValueError) as e:
         return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})

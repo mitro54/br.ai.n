@@ -57,8 +57,9 @@ workflow_api.json
 *.gguf
 *.gguf_file
 
-# Conversations files
+# Conversations & generated project workspaces
 /conversations/*
+/projects/*
 
 # Multi-Agent Builder Pipeline
 .clinerules

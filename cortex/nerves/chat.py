@@ -15,7 +15,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 import context_compactor
 import mover
 from cortex.brainstem import host, vram
-from cortex.cerebellum import pipeline
+from cortex.cerebellum import pipeline, planner, projects, runner
+from cortex.cerebellum.state import load_project_state, summarize_state_markdown
 from cortex.hippocampus.workspace import (
     extract_message_text,
     get_bound_project_dir,
@@ -306,6 +307,7 @@ async def proxy_ollama(request: Request):
         maintenance_commands = [
             "!status", "!stop", "!move", "!build", "!lock", "!unlock", "!doctor",
             "!screen", "!gui", "!shutdown", "!scan", "!routing",
+            "!projects", "!plan", "!approve", "!pause", "!resume", "!redirect", "!promote", "!inspect",
         ]
         is_maintenance_followup = False
         if is_background_task and len(messages) >= 3:
@@ -405,6 +407,93 @@ async def proxy_ollama(request: Request):
         elif "!routing" in prompt_lower:
             logger.info("Command: Routing policy matrix requested.")
             return command_response(format_routing_markdown(), is_streaming, is_native)
+        elif prompt_lower.startswith("!projects"):
+            plist = projects.list_projects()
+            if not plist:
+                return command_response("📁 No managed projects yet. Start one with `!plan <project-name> <goal>`.", is_streaming, is_native)
+            lines = ["📁 **Managed Projects (`projects/`):**\n"]
+            for p in plist:
+                lines.append(f"- `{p['name']}` — `{p['lifecycle']}` ({p.get('steps_completed', 0)}/{p.get('steps_total', 0)} steps)")
+            return command_response("\n".join(lines), is_streaming, is_native)
+        elif prompt_lower.startswith("!plan"):
+            raw = extract_message_text(messages[-1].get("content")).strip()
+            parts = raw.split(None, 2)
+            if len(parts) < 3:
+                return command_response("Usage: `!plan <project-name> <goal description>`", is_streaming, is_native)
+            try:
+                st = await planner.generate_action_plan(parts[1], parts[2])
+                reply = (
+                    summarize_state_markdown(st)
+                    + f"\n\nNext: `!approve {st.project_name}` (runs Phase 1 checkpoint) or `!approve {st.project_name} --all`"
+                )
+                return command_response(reply, is_streaming, is_native)
+            except ValueError as e:
+                return command_response(f"⚠️ **Plan failed:** {e}", is_streaming, is_native)
+        elif prompt_lower.startswith("!approve"):
+            raw = extract_message_text(messages[-1].get("content")).strip()
+            parts = raw.split()
+            if len(parts) < 2:
+                return command_response("Usage: `!approve <project-name> [--all]`", is_streaming, is_native)
+            try:
+                run_all = "--all" in parts
+                planner.approve_action_plan(parts[1], run_all=run_all)
+                st = await runner.build_runner.execute_until_pause(parts[1])
+                return command_response(summarize_state_markdown(st), is_streaming, is_native)
+            except (FileNotFoundError, ValueError) as e:
+                return command_response(f"⚠️ **Approve failed:** {e}", is_streaming, is_native)
+        elif prompt_lower.startswith("!pause"):
+            parts = extract_message_text(messages[-1].get("content")).strip().split()
+            if len(parts) < 2:
+                return command_response("Usage: `!pause <project-name>`", is_streaming, is_native)
+            try:
+                st = runner.request_pause(parts[1])
+                return command_response("⏸️ " + summarize_state_markdown(st), is_streaming, is_native)
+            except FileNotFoundError as e:
+                return command_response(f"⚠️ {e}", is_streaming, is_native)
+        elif prompt_lower.startswith("!resume"):
+            parts = extract_message_text(messages[-1].get("content")).strip().split()
+            if len(parts) < 2:
+                return command_response("Usage: `!resume <project-name> [--all]`", is_streaming, is_native)
+            try:
+                st = await runner.resume_build(parts[1], clear_phase_limit=("--all" in parts))
+                return command_response(summarize_state_markdown(st), is_streaming, is_native)
+            except FileNotFoundError as e:
+                return command_response(f"⚠️ {e}", is_streaming, is_native)
+        elif prompt_lower.startswith("!redirect"):
+            parts = extract_message_text(messages[-1].get("content")).strip().split(None, 2)
+            if len(parts) < 3:
+                return command_response("Usage: `!redirect <project-name> <new steering instruction>`", is_streaming, is_native)
+            try:
+                st = runner.redirect_build(parts[1], parts[2])
+                return command_response("🧭 **Redirect recorded.**\n\n" + summarize_state_markdown(st), is_streaming, is_native)
+            except (FileNotFoundError, ValueError) as e:
+                return command_response(f"⚠️ {e}", is_streaming, is_native)
+        elif prompt_lower.startswith("!promote"):
+            parts = extract_message_text(messages[-1].get("content")).strip().split()
+            if len(parts) < 2:
+                return command_response("Usage: `!promote <project-name>`", is_streaming, is_native)
+            try:
+                res = projects.promote_project(parts[1])
+                return command_response(
+                    f"🚀 **Promoted `{res['project_name']}` to main PC:** `{res['exported_path']}`\n"
+                    f"Test directly: `{res['run_tests_cmd']}`",
+                    is_streaming,
+                    is_native,
+                )
+            except (FileNotFoundError, FileExistsError, ValueError) as e:
+                return command_response(f"⚠️ **Promote failed:** {e}", is_streaming, is_native)
+        elif prompt_lower.startswith("!inspect"):
+            parts = extract_message_text(messages[-1].get("content")).strip().split()
+            if len(parts) < 2:
+                return command_response("Usage: `!inspect <project-name>`", is_streaming, is_native)
+            try:
+                proj_dir = projects.resolve_project_dir(parts[1])
+                st = load_project_state(proj_dir)
+                if st is None:
+                    return command_response(f"⚠️ No state found for `{parts[1]}`.", is_streaming, is_native)
+                return command_response(summarize_state_markdown(st), is_streaming, is_native)
+            except ValueError as e:
+                return command_response(f"⚠️ {e}", is_streaming, is_native)
 
     # 3.5 Direct Paid Provider Fast Path (no GPU lock or local VRAM unload needed!)
     explicit_paid_cfg = await resolve_dropdown_model(requested_model) if (is_explicit_model and not is_background_task) else None
