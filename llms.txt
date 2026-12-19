@@ -1,0 +1,60 @@
+# br.ai.n (2.0.0-alpha.1) — LLM / Agent Context Index
+
+> Modular neuroanatomical AI Control Plane (`cortex/`), part of the `hu.ma.n` platform.
+> Desktop is the source of truth (`brain.toml`); all secrets live strictly in `.env`.
+
+## Core Entrypoints & Specs
+- [AGENTS.md](AGENTS.md): Concise agent architecture guide, invariants & test commands
+- [brain.toml](brain.toml): Unified non-secret configuration
+- [docs/schemas/brain_config.schema.json](docs/schemas/brain_config.schema.json): JSON Schema for `brain.toml`
+- [docs/schemas/project_state.schema.json](docs/schemas/project_state.schema.json): JSON Schema for `.brain/state.json`
+
+## Documentation Pages
+- [docs/index.md](docs/index.md): System overview
+- [docs/architecture.md](docs/architecture.md): Neuroanatomical module boundaries (`cortex/`)
+- [docs/control-plane-api.md](docs/control-plane-api.md): REST & SSE Control Plane API
+- [docs/routing-and-paid.md](docs/routing-and-paid.md): Local/Auto-Escalate/Paid routing & budgets
+- [docs/builds-and-swarms.md](docs/builds-and-swarms.md): Action Plans, checkpoints, pause/redirect & swarms
+- [docs/knowledge-base.md](docs/knowledge-base.md): Unified `kb/`, FTS5, Open WebUI sync & merge
+- [docs/interfaces.md](docs/interfaces.md): Open WebUI, Dashboard, Telegram & VS Code
+- [docs/installation-and-testing.md](docs/installation-and-testing.md): Installer profiles & isolated E2E tests
+
+## Live HTTP Endpoints
+- `POST /api/chat`
+- `POST /api/show`
+- `GET /api/tags`
+- `GET, PATCH /api/v1/control/config`
+- `POST /api/v1/control/escalate`
+- `GET /api/v1/control/events`
+- `GET /api/v1/control/hardware/scan`
+- `GET /api/v1/control/host/gui`
+- `POST /api/v1/control/host/gui/start`
+- `POST /api/v1/control/host/gui/stop`
+- `POST /api/v1/control/host/shutdown`
+- `GET /api/v1/control/kb`
+- `POST /api/v1/control/kb/entries`
+- `DELETE /api/v1/control/kb/entries/{namespace}/{kind}/{entry_id}`
+- `POST /api/v1/control/kb/ingest/file`
+- `POST /api/v1/control/kb/ingest/url`
+- `POST /api/v1/control/kb/merge`
+- `GET /api/v1/control/kb/openwebui/export`
+- `POST /api/v1/control/kb/openwebui/import`
+- `GET /api/v1/control/projects`
+- `POST /api/v1/control/projects/{name}/approve`
+- `POST /api/v1/control/projects/{name}/pause`
+- `POST, PATCH /api/v1/control/projects/{name}/plan`
+- `POST /api/v1/control/projects/{name}/promote`
+- `POST /api/v1/control/projects/{name}/redirect`
+- `POST /api/v1/control/projects/{name}/resume`
+- `GET /api/v1/control/projects/{name}/state`
+- `POST /api/v1/control/projects/{name}/test`
+- `GET, PATCH /api/v1/control/routing`
+- `GET /api/v1/control/spend`
+- `GET /api/v1/control/status`
+- `GET /api/v1/control/sync-snapshot`
+- `GET /health`
+- `POST /internal/model/load`
+- `POST /internal/model/unload`
+- `POST /v1/chat/completions`
+- `GET /v1/models`
+- `POST /v1/shutdown_expert`

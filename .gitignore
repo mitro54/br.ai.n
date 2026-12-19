@@ -66,6 +66,7 @@ workflow_api.json
 node_modules/
 dashboard/dist/
 vscode-extension/out/
+*.tsbuildinfo
 
 # Multi-Agent Builder Pipeline
 .clinerules

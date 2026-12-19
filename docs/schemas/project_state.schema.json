@@ -1,0 +1,337 @@
+{
+  "$defs": {
+    "ComponentAudit": {
+      "description": "Audit & verification status for one project component/file (read by VS Code & Dashboard).",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "default": "pending",
+          "enum": [
+            "verified_audited",
+            "tests_passing",
+            "needs_work",
+            "blocked",
+            "pending"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tests_passed": {
+          "default": false,
+          "title": "Tests Passed",
+          "type": "boolean"
+        },
+        "audited": {
+          "default": false,
+          "title": "Audited",
+          "type": "boolean"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "name"
+      ],
+      "title": "ComponentAudit",
+      "type": "object"
+    },
+    "PlanOption": {
+      "description": "A configurable decision presented to the user on the Action Plan before execution.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "choices": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Choices",
+          "type": "array"
+        },
+        "selected": {
+          "default": "",
+          "title": "Selected",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "PlanOption",
+      "type": "object"
+    },
+    "PlanStep": {
+      "description": "One executable step/milestone inside an Action Plan.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "phase": {
+          "default": 1,
+          "title": "Phase",
+          "type": "integer"
+        },
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "array"
+        },
+        "verification_cmd": {
+          "default": "uv run pytest",
+          "title": "Verification Cmd",
+          "type": "string"
+        },
+        "checkpoint_after": {
+          "default": false,
+          "title": "Checkpoint After",
+          "type": "boolean"
+        },
+        "status": {
+          "default": "pending",
+          "enum": [
+            "pending",
+            "in_progress",
+            "completed",
+            "paused",
+            "failed",
+            "skipped"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "worker_mode": {
+          "default": "sequential",
+          "enum": [
+            "sequential",
+            "parallel"
+          ],
+          "title": "Worker Mode",
+          "type": "string"
+        },
+        "subsystem": {
+          "default": "builder_coder",
+          "title": "Subsystem",
+          "type": "string"
+        },
+        "retries": {
+          "default": 0,
+          "title": "Retries",
+          "type": "integer"
+        },
+        "notes": {
+          "default": "",
+          "title": "Notes",
+          "type": "string"
+        },
+        "last_error": {
+          "default": "",
+          "title": "Last Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "title": "PlanStep",
+      "type": "object"
+    },
+    "SteeringNote": {
+      "description": "User steering/redirect instruction injected before or during a build.",
+      "properties": {
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "integer"
+        },
+        "author": {
+          "default": "user",
+          "title": "Author",
+          "type": "string"
+        },
+        "instruction": {
+          "title": "Instruction",
+          "type": "string"
+        },
+        "applied": {
+          "default": false,
+          "title": "Applied",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "instruction"
+      ],
+      "title": "SteeringNote",
+      "type": "object"
+    }
+  },
+  "description": "Root schema stored at `<project_dir>/.brain/state.json`.",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "project_name": {
+      "title": "Project Name",
+      "type": "string"
+    },
+    "project_dir": {
+      "title": "Project Dir",
+      "type": "string"
+    },
+    "exported_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Exported Path"
+    },
+    "lifecycle": {
+      "default": "idle",
+      "enum": [
+        "idle",
+        "planning",
+        "awaiting_plan_approval",
+        "running",
+        "checkpoint_paused",
+        "paused",
+        "verifying",
+        "auditing",
+        "completed",
+        "failed"
+      ],
+      "title": "Lifecycle",
+      "type": "string"
+    },
+    "goal": {
+      "default": "",
+      "title": "Goal",
+      "type": "string"
+    },
+    "pause_requested": {
+      "default": false,
+      "title": "Pause Requested",
+      "type": "boolean"
+    },
+    "stop_after_phase": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stop After Phase"
+    },
+    "active_step_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Active Step Id"
+    },
+    "options": {
+      "items": {
+        "$ref": "#/$defs/PlanOption"
+      },
+      "title": "Options",
+      "type": "array"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/PlanStep"
+      },
+      "title": "Steps",
+      "type": "array"
+    },
+    "components": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ComponentAudit"
+      },
+      "title": "Components",
+      "type": "object"
+    },
+    "steering_notes": {
+      "items": {
+        "$ref": "#/$defs/SteeringNote"
+      },
+      "title": "Steering Notes",
+      "type": "array"
+    },
+    "history": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "History",
+      "type": "array"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "integer"
+    },
+    "updated_at": {
+      "title": "Updated At",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "project_name",
+    "project_dir"
+  ],
+  "title": "ProjectBuildState",
+  "type": "object"
+}

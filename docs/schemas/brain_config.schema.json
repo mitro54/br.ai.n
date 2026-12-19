@@ -1,0 +1,466 @@
+{
+  "$defs": {
+    "BuilderConfig": {
+      "description": "Build pipeline, checkpointing, and swarm execution settings.",
+      "properties": {
+        "prefer_uv": {
+          "default": true,
+          "title": "Prefer Uv",
+          "type": "boolean"
+        },
+        "require_plan_approval": {
+          "default": true,
+          "title": "Require Plan Approval",
+          "type": "boolean"
+        },
+        "max_build_iterations": {
+          "default": 5,
+          "title": "Max Build Iterations",
+          "type": "integer"
+        },
+        "cline_max_retries": {
+          "default": 6,
+          "title": "Cline Max Retries",
+          "type": "integer"
+        },
+        "max_project_size_mb": {
+          "default": 4096,
+          "title": "Max Project Size Mb",
+          "type": "integer"
+        },
+        "swarm_local_concurrency": {
+          "default": 1,
+          "title": "Swarm Local Concurrency",
+          "type": "integer"
+        },
+        "swarm_cloud_concurrency": {
+          "default": 4,
+          "title": "Swarm Cloud Concurrency",
+          "type": "integer"
+        }
+      },
+      "title": "BuilderConfig",
+      "type": "object"
+    },
+    "HardwareConfig": {
+      "description": "GPU, VRAM, and local service endpoints.",
+      "properties": {
+        "ollama_url": {
+          "title": "Ollama Url",
+          "type": "string"
+        },
+        "llamacpp_url": {
+          "title": "Llamacpp Url",
+          "type": "string"
+        },
+        "comfyui_url": {
+          "title": "Comfyui Url",
+          "type": "string"
+        },
+        "llamacpp_binary": {
+          "default": "",
+          "title": "Llamacpp Binary",
+          "type": "string"
+        },
+        "expert_ctx": {
+          "default": 102400,
+          "title": "Expert Ctx",
+          "type": "integer"
+        },
+        "distill_ctx": {
+          "default": 65536,
+          "title": "Distill Ctx",
+          "type": "integer"
+        },
+        "cline_ctx": {
+          "default": 65536,
+          "title": "Cline Ctx",
+          "type": "integer"
+        },
+        "vram_safety_margin_mb": {
+          "default": 400,
+          "title": "Vram Safety Margin Mb",
+          "type": "integer"
+        },
+        "gui_vram_overhead_mb": {
+          "default": 1600,
+          "title": "Gui Vram Overhead Mb",
+          "type": "integer"
+        }
+      },
+      "title": "HardwareConfig",
+      "type": "object"
+    },
+    "ModelPresetConfig": {
+      "description": "A named model preset exposed in dropdowns and routing.",
+      "properties": {
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "provider": {
+          "default": "llamacpp",
+          "title": "Provider",
+          "type": "string"
+        },
+        "base_url": {
+          "default": "http://localhost:8080",
+          "title": "Base Url",
+          "type": "string"
+        },
+        "ctx_size": {
+          "default": 102400,
+          "title": "Ctx Size",
+          "type": "integer"
+        },
+        "vision": {
+          "default": false,
+          "title": "Vision",
+          "type": "boolean"
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "title": "ModelPresetConfig",
+      "type": "object"
+    },
+    "ModelsConfig": {
+      "description": "Local model discovery and preset definitions.",
+      "properties": {
+        "default_expert": {
+          "default": "Qwen4-35B (llama.cpp)",
+          "title": "Default Expert",
+          "type": "string"
+        },
+        "router_model": {
+          "title": "Router Model",
+          "type": "string"
+        },
+        "auto_discover_ollama": {
+          "default": true,
+          "title": "Auto Discover Ollama",
+          "type": "boolean"
+        },
+        "auto_discover_gguf_dir": {
+          "default": "~/models",
+          "title": "Auto Discover Gguf Dir",
+          "type": "string"
+        },
+        "presets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ModelPresetConfig"
+          },
+          "title": "Presets",
+          "type": "object"
+        }
+      },
+      "title": "ModelsConfig",
+      "type": "object"
+    },
+    "NodeConfig": {
+      "description": "Node identity and source-of-truth topology.",
+      "properties": {
+        "role": {
+          "default": "desktop",
+          "enum": [
+            "desktop",
+            "standalone",
+            "pi"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "source_of_truth": {
+          "const": "desktop",
+          "default": "desktop",
+          "title": "Source Of Truth",
+          "type": "string"
+        },
+        "host": {
+          "default": "0.0.0.0",
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "default": 8000,
+          "title": "Port",
+          "type": "integer"
+        },
+        "pi_router_port": {
+          "default": 8001,
+          "title": "Pi Router Port",
+          "type": "integer"
+        }
+      },
+      "title": "NodeConfig",
+      "type": "object"
+    },
+    "PaidProviderConfig": {
+      "description": "External paid/cloud provider definition (secrets referenced ONLY by env var name).",
+      "properties": {
+        "kind": {
+          "default": "openai_compat",
+          "enum": [
+            "openai_compat",
+            "anthropic",
+            "gemini",
+            "openrouter"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "base_url": {
+          "title": "Base Url",
+          "type": "string"
+        },
+        "api_key_env": {
+          "title": "Api Key Env",
+          "type": "string"
+        },
+        "default_model": {
+          "default": "",
+          "title": "Default Model",
+          "type": "string"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "daily_budget_usd": {
+          "default": 5.0,
+          "title": "Daily Budget Usd",
+          "type": "number"
+        }
+      },
+      "required": [
+        "base_url",
+        "api_key_env"
+      ],
+      "title": "PaidProviderConfig",
+      "type": "object"
+    },
+    "PathsConfig": {
+      "description": "Standardized workspace directories (configurable via brain.toml / Dashboard).",
+      "properties": {
+        "projects_dir": {
+          "default": "./projects",
+          "title": "Projects Dir",
+          "type": "string"
+        },
+        "conversations_dir": {
+          "default": "./conversations",
+          "title": "Conversations Dir",
+          "type": "string"
+        },
+        "models_dir": {
+          "default": "~/models",
+          "title": "Models Dir",
+          "type": "string"
+        },
+        "kb_dir": {
+          "default": "./kb",
+          "title": "Kb Dir",
+          "type": "string"
+        },
+        "export_dir": {
+          "default": "~/projects",
+          "title": "Export Dir",
+          "type": "string"
+        },
+        "models_json_path": {
+          "default": "./models.json",
+          "title": "Models Json Path",
+          "type": "string"
+        }
+      },
+      "title": "PathsConfig",
+      "type": "object"
+    },
+    "RoutingConfig": {
+      "description": "Triage thresholds, escalation rules, and subsystem routing policies.",
+      "properties": {
+        "complexity_threshold": {
+          "default": 6,
+          "title": "Complexity Threshold",
+          "type": "integer"
+        },
+        "max_local_retries_before_escalate": {
+          "default": 2,
+          "title": "Max Local Retries Before Escalate",
+          "type": "integer"
+        },
+        "default_paid_provider": {
+          "default": "openrouter",
+          "title": "Default Paid Provider",
+          "type": "string"
+        },
+        "policies": {
+          "$ref": "#/$defs/RoutingPolicyConfig"
+        }
+      },
+      "title": "RoutingConfig",
+      "type": "object"
+    },
+    "RoutingPolicyConfig": {
+      "description": "Per-subsystem routing tier: local_only | auto_escalate | paid_only.",
+      "properties": {
+        "chat_general": {
+          "default": "local_only",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Chat General",
+          "type": "string"
+        },
+        "chat_coding": {
+          "default": "auto_escalate",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Chat Coding",
+          "type": "string"
+        },
+        "chat_vision": {
+          "default": "local_only",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Chat Vision",
+          "type": "string"
+        },
+        "triage": {
+          "default": "local_only",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Triage",
+          "type": "string"
+        },
+        "builder_architect": {
+          "default": "auto_escalate",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Builder Architect",
+          "type": "string"
+        },
+        "builder_engineer": {
+          "default": "local_only",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Builder Engineer",
+          "type": "string"
+        },
+        "builder_coder": {
+          "default": "local_only",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Builder Coder",
+          "type": "string"
+        },
+        "builder_test_engineer": {
+          "default": "local_only",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Builder Test Engineer",
+          "type": "string"
+        },
+        "builder_safety": {
+          "default": "auto_escalate",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Builder Safety",
+          "type": "string"
+        },
+        "builder_unblocker": {
+          "default": "auto_escalate",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Builder Unblocker",
+          "type": "string"
+        },
+        "kb_ingestion": {
+          "default": "local_only",
+          "enum": [
+            "local_only",
+            "auto_escalate",
+            "paid_only"
+          ],
+          "title": "Kb Ingestion",
+          "type": "string"
+        }
+      },
+      "title": "RoutingPolicyConfig",
+      "type": "object"
+    }
+  },
+  "description": "Root schema for `brain.toml`.",
+  "properties": {
+    "schema_version": {
+      "default": 2,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "node": {
+      "$ref": "#/$defs/NodeConfig"
+    },
+    "paths": {
+      "$ref": "#/$defs/PathsConfig"
+    },
+    "hardware": {
+      "$ref": "#/$defs/HardwareConfig"
+    },
+    "models": {
+      "$ref": "#/$defs/ModelsConfig"
+    },
+    "paid_providers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PaidProviderConfig"
+      },
+      "title": "Paid Providers",
+      "type": "object"
+    },
+    "routing": {
+      "$ref": "#/$defs/RoutingConfig"
+    },
+    "builder": {
+      "$ref": "#/$defs/BuilderConfig"
+    }
+  },
+  "title": "BrainConfig",
+  "type": "object"
+}

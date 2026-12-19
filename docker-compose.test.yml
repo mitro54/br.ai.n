@@ -1,0 +1,11 @@
+services:
+  brain-test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    environment:
+      - BRAIN_CONFIG_PATH=/tmp/test_brain.toml
+      - BRAIN_SPEND_PATH=/tmp/test_spend.json
+    read_only: false
+    tmpfs:
+      - /tmp

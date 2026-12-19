@@ -1,0 +1,28 @@
+site_name: br.ai.n · Cortex Documentation
+site_description: Modular neuroanatomical AI Control Plane (part of the hu.ma.n platform)
+repo_name: br.ai.n
+theme:
+  name: material
+  palette:
+    - scheme: slate
+      primary: cyan
+      accent: teal
+  features:
+    - navigation.sections
+    - navigation.expand
+    - content.code.copy
+    - search.suggest
+nav:
+  - Overview: index.md
+  - Architecture & Neuroanatomy: architecture.md
+  - Control Plane API: control-plane-api.md
+  - Routing & Paid Models: routing-and-paid.md
+  - Checkpointed Builds & Swarms: builds-and-swarms.md
+  - Unified Knowledge Base: knowledge-base.md
+  - Interfaces (Dashboard, Telegram, VS Code): interfaces.md
+  - Installation & Isolated Testing: installation-and-testing.md
+markdown_extensions:
+  - admonition
+  - tables
+  - pymdownx.superfences
+  - pymdownx.highlight
