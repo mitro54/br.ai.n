@@ -1,0 +1,145 @@
+export type RoutingTier = 'local_only' | 'auto_escalate' | 'paid_only'
+
+export interface GpuMetrics {
+  name: string
+  vram_total_mb: number
+  vram_used_mb: number
+  vram_free_mb: number
+  vram_used_pct: number
+  temperature_c: number
+  utilization_pct: number
+}
+
+export interface GuiStatus {
+  service: string
+  gui_running: boolean
+  mode: 'headless' | 'greeter_only' | 'desktop_session' | 'unknown'
+  active_user_sessions: Array<Record<string, string>>
+}
+
+export interface NodeStatusResponse {
+  node: 'desktop' | 'router'
+  status?: string
+  desktop_status?: string
+  desktop_online?: boolean
+  busy: boolean
+  active_model?: string | null
+  loaded_models?: string[]
+  gpu?: GpuMetrics | null
+  gui?: GuiStatus | null
+  desktop?: NodeStatusResponse
+  version?: string
+}
+
+export interface PaidProviderInfo {
+  name: string
+  kind: string
+  base_url: string
+  api_key_env: string
+  default_model: string
+  enabled: boolean
+  secret_configured: boolean
+  ready: boolean
+  daily_budget_usd: number
+  today_usd: number
+}
+
+export interface RoutingSnapshot {
+  default_paid_provider: string
+  complexity_threshold: number
+  max_local_retries_before_escalate: number
+  policies: Record<string, RoutingTier>
+  valid_tiers: RoutingTier[]
+  paid_providers: PaidProviderInfo[]
+}
+
+export interface PlanOption {
+  id: string
+  label: string
+  description: string
+  choices: string[]
+  selected: string
+}
+
+export interface PlanStep {
+  id: string
+  title: string
+  description: string
+  phase: number
+  files: string[]
+  verification_cmd: string
+  checkpoint_after: boolean
+  status: 'pending' | 'in_progress' | 'completed' | 'paused' | 'failed' | 'skipped'
+  worker_mode: 'sequential' | 'parallel'
+  subsystem: string
+  notes: string
+  last_error: string
+}
+
+export interface ComponentAudit {
+  path: string
+  name: string
+  status: 'verified_audited' | 'tests_passing' | 'needs_work' | 'blocked' | 'pending'
+  tests_passed: boolean
+  audited: boolean
+  reasons: string[]
+  updated_at: number
+}
+
+export interface ProjectBuildState {
+  project_name: string
+  project_dir: string
+  exported_path: string | null
+  lifecycle: string
+  goal: string
+  pause_requested: boolean
+  stop_after_phase: number | null
+  active_step_id: string | null
+  options: PlanOption[]
+  steps: PlanStep[]
+  components: Record<string, ComponentAudit>
+  steering_notes: Array<{ timestamp: number; instruction: string; applied: boolean }>
+}
+
+export interface ProjectListItem {
+  name: string
+  path: string
+  goal: string
+  lifecycle: string
+  steps_completed: number
+  steps_total: number
+  exported_path?: string | null
+}
+
+export interface KBEntry {
+  id: string
+  namespace: string
+  kind: 'skill' | 'tool' | 'subagent' | 'prompt' | 'doc'
+  title: string
+  summary: string
+  content: string
+  tags: string[]
+  source: string
+}
+
+export interface HardwareScanReport {
+  gpu: GpuMetrics | null
+  gui: GuiStatus
+  ram: { ram_total_mb: number; ram_available_mb: number }
+  models: Array<{
+    name: string
+    current_ctx_size: number
+    error?: string
+    gguf?: {
+      architecture: string
+      gpu_weights_mb: number
+      cpu_offloaded_mb: number
+      full_attention_layers: number
+      recurrent_layers: number
+    }
+    recommendations?: {
+      desktop_gui: { recommended_ctx: Record<string, number> }
+      headless: { recommended_ctx: Record<string, number> }
+    }
+  }>
+}

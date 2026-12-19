@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 # Load environment from .env file if python-dotenv is available
 try:
@@ -126,6 +127,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Bob: Router Node (Raspberry Pi)", lifespan=lifespan)
+
+_DASHBOARD_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard", "dist")
+if os.path.isdir(_DASHBOARD_DIST):
+    app.mount("/dashboard", StaticFiles(directory=_DASHBOARD_DIST, html=True), name="dashboard")
 
 
 # =============================================================================
@@ -830,6 +835,27 @@ async def control_status():
         "last_synced_at": cached.get("synced_at"),
         "desktop_url": DESKTOP_ORCHESTRATOR_URL,
     })
+
+
+@app.get("/api/v1/control/config")
+@app.patch("/api/v1/control/config")
+async def control_config_proxy(request: Request):
+    """Proxy non-secret brain.toml config GET/PATCH to the Desktop (falls back to cached snapshot)."""
+    if http_client is not None:
+        try:
+            if request.method == "PATCH":
+                body = await request.json()
+                resp = await http_client.patch(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/config", json=body, timeout=10.0)
+            else:
+                resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/config", timeout=10.0)
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+        except (httpx.HTTPError, OSError, ValueError):
+            pass
+    if request.method == "GET":
+        cached = _load_cached_sync_snapshot()
+        if cached.get("config"):
+            return JSONResponse(content=cached["config"])
+    return JSONResponse(status_code=503, content={"error": "Desktop unreachable."})
 
 
 @app.get("/api/v1/control/routing")

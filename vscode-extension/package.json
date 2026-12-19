@@ -1,0 +1,78 @@
+{
+  "name": "brain-cortex-vscode",
+  "displayName": "br.ai.n Cortex · Project Audit & Automations",
+  "description": "Visualize .brain/state.json component audit/verification status and control br.ai.n build automations inside VS Code.",
+  "version": "2.0.0",
+  "publisher": "brain-human",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": ["Visualization", "Other"],
+  "activationEvents": [
+    "workspaceContains:.brain/state.json",
+    "onView:brain.auditView",
+    "onCommand:brain.refresh"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "br.ai.n Cortex",
+      "properties": {
+        "brain.apiUrl": {
+          "type": "string",
+          "default": "http://localhost:8000",
+          "description": "Base URL of the br.ai.n Desktop Orchestrator or Pi Router."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "brain-cortex",
+          "title": "br.ai.n Cortex",
+          "icon": "$(circuit-board)"
+        }
+      ]
+    },
+    "views": {
+      "brain-cortex": [
+        {
+          "id": "brain.auditView",
+          "name": "Component Audit & Verification"
+        },
+        {
+          "id": "brain.stepsView",
+          "name": "Action Plan & Automations"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "brain.refresh", "title": "br.ai.n: Refresh Project State", "icon": "$(refresh)" },
+      { "command": "brain.generatePlan", "title": "br.ai.n: Generate / Update Action Plan", "icon": "$(sparkle)" },
+      { "command": "brain.approveOrResume", "title": "br.ai.n: Approve Checkpoint / Resume Build", "icon": "$(play)" },
+      { "command": "brain.pauseBuild", "title": "br.ai.n: Pause Active Build", "icon": "$(debug-pause)" },
+      { "command": "brain.redirectBuild", "title": "br.ai.n: Redirect / Steer Build", "icon": "$(compass)" },
+      { "command": "brain.runTests", "title": "br.ai.n: Run Out-of-Isolation Tests", "icon": "$(beaker)" },
+      { "command": "brain.escalateBlocker", "title": "br.ai.n: Escalate Blocker to Paid Model", "icon": "$(cloud-upload)" },
+      { "command": "brain.promoteProject", "title": "br.ai.n: Promote Project to Main PC", "icon": "$(rocket)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "brain.refresh", "when": "view == brain.auditView", "group": "navigation" },
+        { "command": "brain.runTests", "when": "view == brain.auditView", "group": "navigation" },
+        { "command": "brain.approveOrResume", "when": "view == brain.stepsView", "group": "navigation" },
+        { "command": "brain.pauseBuild", "when": "view == brain.stepsView", "group": "navigation" },
+        { "command": "brain.redirectBuild", "when": "view == brain.stepsView", "group": "navigation" }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.95.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -18,8 +18,9 @@ from cortex.cerebellum.state import load_project_state
 from cortex.cerebellum.templates import run_out_of_isolation_tests
 from cortex.hippocampus import kb_ingest, kb_merge, openwebui_sync
 from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
-from cortex.prefrontal.config import get_config
+from cortex.prefrontal.config import get_config, save_config
 from cortex.prefrontal.scanner import scan_hardware_and_models
+from cortex.prefrontal.secrets import assert_no_inline_secrets
 from cortex.synapses.paid import spend_tracker
 from cortex.synapses.registry import (
     discover_local_ggufs,
@@ -70,6 +71,35 @@ async def control_config():
     """Return sanitized `brain.toml` configuration (zero secrets exposed)."""
     cfg = get_config()
     return JSONResponse(content=cfg.to_public_snapshot())
+
+
+@router.patch("/config")
+async def control_patch_config(request: Request):
+    """Update non-secret `paths`, `hardware`, or `builder` settings in `brain.toml`."""
+    try:
+        updates = await request.json()
+        if not isinstance(updates, dict):
+            return JSONResponse(status_code=400, content={"error": "Expected JSON object."})
+        assert_no_inline_secrets(updates)
+
+        cfg = get_config()
+        for section_name in ("paths", "hardware", "builder"):
+            sec_updates = updates.get(section_name)
+            if not isinstance(sec_updates, dict):
+                continue
+            target_sec = getattr(cfg, section_name)
+            allowed_fields = set(type(target_sec).model_fields.keys())
+            for k, v in sec_updates.items():
+                if k not in allowed_fields:
+                    raise ValueError(f"Unknown field '{section_name}.{k}'.")
+                setattr(target_sec, k, v)
+
+        # Re-validate full schema before saving
+        cfg = type(cfg).model_validate(cfg.model_dump())
+        save_config(cfg)
+        return JSONResponse(content=cfg.to_public_snapshot())
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
 
 
 @router.get("/sync-snapshot")

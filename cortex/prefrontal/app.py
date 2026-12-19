@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from cortex.brainstem import vram
 from cortex.nerves import chat, control, internal
-from cortex.prefrontal.config import get_config
+from cortex.prefrontal.config import REPO_ROOT, get_config
 from cortex.prefrontal.state import state
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -39,9 +42,21 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     """Create and configure the modular br.ai.n FastAPI application."""
     application = FastAPI(title="Bob: AI Workspace Orchestrator (br.ai.n / cortex)", lifespan=lifespan)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     application.include_router(chat.router)
     application.include_router(internal.router)
     application.include_router(control.router)
+
+    dist_dir = Path(REPO_ROOT) / "dashboard" / "dist"
+    if dist_dir.is_dir():
+        application.mount("/dashboard", StaticFiles(directory=str(dist_dir), html=True), name="dashboard")
+
     return application
 
 
