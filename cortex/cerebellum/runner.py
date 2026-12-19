@@ -26,6 +26,7 @@ from cortex.cerebellum.state import (
     save_project_state,
 )
 from cortex.cerebellum.swarm import SwarmRunner, SwarmTask
+from cortex.cerebellum.telemetry import activity_hub
 from cortex.prefrontal.config import get_config
 from cortex.thalamus.escalation import escalate_blocker
 
@@ -192,6 +193,13 @@ class BuildRunner:
                 st.active_step_id = ",".join(s.id for s in parallel_batch)
                 st.lifecycle = "running"
                 st.record_event("swarm_batch_started", f"phase={step.phase} steps={list(step_map)}")
+                activity_hub.emit(
+                    project_name=st.project_name,
+                    agent_id=f"{st.project_name}:swarm-phase-{step.phase}",
+                    role="swarm",
+                    kind="swarm_batch",
+                    message=f"Launching parallel swarm batch (Phase {step.phase}): {', '.join(step_map)}",
+                )
                 save_project_state(proj_dir, st)
 
                 swarm_tasks = [
@@ -255,6 +263,13 @@ class BuildRunner:
                 st.record_event(
                     "swarm_batch_completed",
                     f"phase={step.phase} all_ok={report.all_ok} duration_ms={report.total_duration_ms}",
+                )
+                activity_hub.emit(
+                    project_name=st.project_name,
+                    agent_id=f"{st.project_name}:swarm-phase-{step.phase}",
+                    role="swarm",
+                    kind="swarm_batch",
+                    message=f"Swarm batch Phase {step.phase} finished (ok={report.all_ok}, {report.total_duration_ms}ms)",
                 )
                 if any_failed:
                     st.lifecycle = "failed"
@@ -334,6 +349,13 @@ class BuildRunner:
                 st.record_event(
                     "checkpoint_paused",
                     f"Completed phase {last_step.phase} ({last_step.id}); waiting for user test/review.",
+                )
+                activity_hub.emit(
+                    project_name=st.project_name,
+                    agent_id=f"{st.project_name}:runner",
+                    role="runner",
+                    kind="checkpoint",
+                    message=f"Checkpoint reached after Phase {last_step.phase} ({last_step.id}) — ready for review/steering.",
                 )
                 save_project_state(proj_dir, st)
                 return st

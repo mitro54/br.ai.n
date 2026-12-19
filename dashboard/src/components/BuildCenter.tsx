@@ -1,10 +1,39 @@
-import { CheckCircle2, Compass, FolderGit2, Pause, Play, Rocket, Sparkles } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import {
+  Activity,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  FolderGit2,
+  Pause,
+  Play,
+  Radio,
+  RefreshCw,
+  Rocket,
+  Sparkles,
+} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { cortexApi } from '../api/client'
-import type { ProjectBuildState, ProjectListItem } from '../types/cortex'
+import type {
+  ActivityEvent,
+  AgentStatusCard,
+  ProjectBuildState,
+  ProjectListItem,
+  SwarmActivitySnapshot,
+} from '../types/cortex'
 
 interface Props {
   onToast: (msg: string) => void
+}
+
+const AGENT_STATUS_STYLES: Record<string, { dot: string; badge: string }> = {
+  thinking: { dot: 'bg-cyan-400 animate-pulse', badge: 'bg-cyan-500/15 text-cyan-300' },
+  tool_call: { dot: 'bg-amber-400 animate-pulse', badge: 'bg-amber-500/15 text-amber-300' },
+  verifying: { dot: 'bg-violet-400 animate-pulse', badge: 'bg-violet-500/15 text-violet-300' },
+  queued: { dot: 'bg-slate-400', badge: 'bg-slate-800 text-slate-300' },
+  completed: { dot: 'bg-emerald-400', badge: 'bg-emerald-500/15 text-emerald-300' },
+  failed: { dot: 'bg-rose-400', badge: 'bg-rose-500/15 text-rose-300' },
+  paused: { dot: 'bg-amber-400', badge: 'bg-amber-500/15 text-amber-300' },
 }
 
 export function BuildCenter({ onToast }: Props) {
@@ -13,6 +42,18 @@ export function BuildCenter({ onToast }: Props) {
   const [newName, setNewName] = useState('')
   const [newGoal, setNewGoal] = useState('')
   const [redirectText, setRedirectText] = useState('')
+
+  // Live Swarm & Agent Activity Feed state
+  const [agents, setAgents] = useState<AgentStatusCard[]>([])
+  const [events, setEvents] = useState<ActivityEvent[]>([])
+  const [liveConnected, setLiveConnected] = useState(false)
+  const [feedExpanded, setFeedExpanded] = useState(true)
+  const [filterToSelected, setFilterToSelected] = useState(false)
+  const selectedNameRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    selectedNameRef.current = selected?.project_name ?? null
+  }, [selected?.project_name])
 
   const loadProjects = async () => {
     try {
@@ -32,9 +73,76 @@ export function BuildCenter({ onToast }: Props) {
     }
   }
 
+  const refreshCheckpointSnapshot = async () => {
+    try {
+      const snap = await cortexApi.getSwarmActivity(filterToSelected ? (selected?.project_name ?? '') : '')
+      setAgents(snap.agents)
+      setEvents(snap.events)
+    } catch {
+      // Ignore transient offline polls
+    }
+  }
+
   useEffect(() => {
     void loadProjects()
   }, [])
+
+  // Subscribe to live SSE agent/swarm feed (only reconnect when active project filter actually changes)
+  const sseProject = filterToSelected ? (selected?.project_name ?? '') : ''
+  useEffect(() => {
+    const qs = sseProject ? `?project=${encodeURIComponent(sseProject)}` : ''
+    const es = new EventSource(`/api/v1/control/swarm/events${qs}`)
+
+    es.onopen = () => setLiveConnected(true)
+    es.onerror = () => setLiveConnected(false)
+
+    es.addEventListener('snapshot', (ev) => {
+      try {
+        const snap = JSON.parse((ev as MessageEvent).data) as SwarmActivitySnapshot
+        setAgents(snap.agents ?? [])
+        setEvents(snap.events ?? [])
+        setLiveConnected(true)
+      } catch {
+        // ignore parse errors
+      }
+    })
+
+    es.addEventListener('agent', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as { agent: AgentStatusCard }
+        const card = payload.agent
+        if (!card) return
+        setAgents((prev) => {
+          const rest = prev.filter((a) => a.agent_id !== card.agent_id)
+          return [card, ...rest].slice(0, 40)
+        })
+      } catch {
+        // ignore
+      }
+    })
+
+    es.addEventListener('event', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as { event: ActivityEvent }
+        const item = payload.event
+        if (!item) return
+        setEvents((prev) => [...prev, item].slice(-120))
+        if (['completed', 'failed', 'checkpoint', 'swarm_batch'].includes(item.kind)) {
+          void loadProjects()
+          if (selectedNameRef.current && item.project_name === selectedNameRef.current) {
+            void openProject(selectedNameRef.current)
+          }
+        }
+      } catch {
+        // ignore
+      }
+    })
+
+    return () => {
+      es.close()
+      setLiveConnected(false)
+    }
+  }, [sseProject])
 
   const createPlan = async () => {
     if (!newName.trim() || !newGoal.trim()) return
@@ -60,218 +168,338 @@ export function BuildCenter({ onToast }: Props) {
     }
   }
 
+  const activeAgentsCount = agents.filter((a) =>
+    ['queued', 'thinking', 'tool_call', 'verifying'].includes(a.status),
+  ).length
+
   return (
-    <div className="grid gap-6 lg:grid-cols-3">
-      <div className="space-y-4">
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-            <Sparkles className="h-4 w-4 text-cyan-400" /> New or Existing Project Plan
-          </h2>
-          <div className="space-y-2.5">
-            <input
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="project-slug (reuses existing if present)"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500"
-            />
-            <textarea
-              value={newGoal}
-              onChange={(e) => setNewGoal(e.target.value)}
-              rows={3}
-              placeholder="Describe what to build or extend..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500"
-            />
-            <button
-              onClick={() => void createPlan()}
-              className="w-full rounded-lg bg-cyan-600 py-2 text-xs font-medium text-white hover:bg-cyan-500"
+    <div className="space-y-6">
+      {/* Live Swarm & Subagent Activity Feed / Quick Checkpoint Bar */}
+      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Radio className={`h-4 w-4 ${liveConnected ? 'text-emerald-400' : 'text-slate-500'}`} />
+            <h2 className="text-sm font-semibold text-white">Live Agent &amp; Swarm Activity</h2>
+            <span
+              className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                activeAgentsCount > 0
+                  ? 'bg-cyan-500/20 text-cyan-300'
+                  : 'bg-slate-800 text-slate-400'
+              }`}
             >
-              Generate Editable Action Plan
+              {activeAgentsCount > 0 ? `${activeAgentsCount} active` : 'idle'}
+            </span>
+            <span className="text-[11px] text-slate-500">
+              {liveConnected ? 'SSE live stream' : 'reconnecting...'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {selected && (
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
+                <input
+                  type="checkbox"
+                  checked={filterToSelected}
+                  onChange={(e) => setFilterToSelected(e.target.checked)}
+                  className="rounded border-slate-700 bg-slate-950"
+                />
+                Only {selected.project_name}
+              </label>
+            )}
+            <button
+              onClick={() => void refreshCheckpointSnapshot()}
+              title="Fetch instant checkpoint snapshot"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+            >
+              <RefreshCw className="h-3 w-3" /> Checkpoint
+            </button>
+            <button
+              onClick={() => setFeedExpanded((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+            >
+              {feedExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {feedExpanded ? 'Compact' : 'Live Feed'}
             </button>
           </div>
-        </section>
+        </div>
 
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-            <FolderGit2 className="h-4 w-4 text-emerald-400" /> Managed Projects ({projects.length})
-          </h2>
-          <div className="space-y-2">
-            {projects.length === 0 && <p className="text-xs text-slate-500">No projects yet.</p>}
-            {projects.map((p) => (
-              <button
-                key={p.name}
-                onClick={() => void openProject(p.name)}
-                className={`w-full rounded-lg border p-2.5 text-left transition ${
-                  selected?.project_name === p.name
-                    ? 'border-cyan-500/60 bg-cyan-500/10'
-                    : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-semibold text-white">{p.name}</span>
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">{p.lifecycle}</span>
+        {/* Agent cards (always visible as quick checkpoint even when live log is collapsed) */}
+        {agents.length > 0 ? (
+          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {agents.slice(0, 9).map((a) => {
+              const st = AGENT_STATUS_STYLES[a.status] ?? AGENT_STATUS_STYLES.queued
+              return (
+                <div key={a.agent_id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${st.dot}`} />
+                      <span className="truncate font-mono text-[11px] font-semibold text-white">{a.role}</span>
+                      <span className="truncate font-mono text-[10px] text-slate-500">({a.step_id})</span>
+                    </div>
+                    <span className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${st.badge}`}>
+                      {a.status}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
+                    <span className="truncate">
+                      {a.target === 'paid' ? '☁️' : '🖥️'} {a.model}
+                    </span>
+                    <span className="shrink-0">
+                      {a.tool_calls_count} tools · {a.elapsed_s}s
+                    </span>
+                  </div>
+                  {a.current_action && (
+                    <p className="mt-1 truncate font-mono text-[10px] text-cyan-200/90">{a.current_action}</p>
+                  )}
                 </div>
-                <div className="mt-1 text-[11px] text-slate-400">
-                  Steps: {p.steps_completed}/{p.steps_total}
-                </div>
-              </button>
-            ))}
-          </div>
-        </section>
-      </div>
-
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-2">
-        {!selected ? (
-          <div className="flex h-64 items-center justify-center text-sm text-slate-500">
-            Select a project or generate an Action Plan to inspect checkpoints, options & component audits.
+              )
+            })}
           </div>
         ) : (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="font-mono text-lg font-semibold text-white">{selected.project_name}</h2>
-                <p className="text-xs text-slate-400">{selected.goal}</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {selected.lifecycle === 'awaiting_plan_approval' && (
-                  <>
-                    <button
-                      onClick={async () => {
-                        setSelected(await cortexApi.approvePlan(selected.project_name, false))
-                        void loadProjects()
-                      }}
-                      className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
-                    >
-                      <Play className="h-3.5 w-3.5" /> Run Phase 1 Checkpoint
-                    </button>
-                    <button
-                      onClick={async () => {
-                        setSelected(await cortexApi.approvePlan(selected.project_name, true))
-                        void loadProjects()
-                      }}
-                      className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-                    >
-                      Run All Phases
-                    </button>
-                  </>
-                )}
-                {(selected.lifecycle === 'checkpoint_paused' || selected.lifecycle === 'paused') && (
-                  <button
-                    onClick={async () => {
-                      setSelected(await cortexApi.resumeBuild(selected.project_name, false))
-                      void loadProjects()
-                    }}
-                    className="flex items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-500"
-                  >
-                    <Play className="h-3.5 w-3.5" /> Resume Next Phase
-                  </button>
-                )}
-                <button
-                  onClick={async () => {
-                    setSelected(await cortexApi.pauseBuild(selected.project_name))
-                    void loadProjects()
-                  }}
-                  className="flex items-center gap-1 rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-1.5 text-xs text-amber-300 hover:bg-amber-900/40"
-                >
-                  <Pause className="h-3.5 w-3.5" /> Pause
-                </button>
-                <button
-                  onClick={async () => {
-                    const res = await cortexApi.promoteProject(selected.project_name)
-                    onToast(`Promoted to ${res.exported_path}`)
-                    void openProject(selected.project_name)
-                  }}
-                  className="flex items-center gap-1 rounded-lg border border-violet-700/60 bg-violet-950/40 px-3 py-1.5 text-xs text-violet-300 hover:bg-violet-900/40"
-                >
-                  <Rocket className="h-3.5 w-3.5" /> Promote to PC
-                </button>
-              </div>
-            </div>
+          <p className="mt-2 text-xs text-slate-500">
+            No active agents right now. Approve a build phase or launch a swarm to watch each agent&apos;s reasoning, tool calls, and test verification live here.
+          </p>
+        )}
 
-            {selected.options.length > 0 && (
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                {selected.options.map((opt) => (
-                  <div key={opt.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
-                    <div className="text-xs font-medium text-slate-200">{opt.label}</div>
-                    <select
-                      value={opt.selected}
-                      onChange={(e) => void updateOption(opt.id, e.target.value)}
-                      className="mt-1.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-cyan-300"
-                    >
-                      {opt.choices.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ))}
+        {/* Expandable live chronological feed */}
+        {feedExpanded && events.length > 0 && (
+          <div className="mt-3 max-h-44 overflow-y-auto rounded-lg border border-slate-800/80 bg-slate-950/90 p-2.5 font-mono text-[11px]">
+            {[...events].reverse().slice(0, 40).map((ev) => (
+              <div key={ev.id} className="flex items-baseline gap-2 border-b border-slate-900 py-1 last:border-0">
+                <span className="shrink-0 text-[10px] text-slate-600">
+                  {new Date(ev.ts * 1000).toLocaleTimeString()}
+                </span>
+                <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 text-[9px] text-cyan-300">
+                  {ev.role}
+                </span>
+                <span className="text-slate-300">{ev.message}</span>
               </div>
-            )}
+            ))}
+          </div>
+        )}
+      </section>
 
-            <div>
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Action Plan Steps</h3>
-              <div className="space-y-2">
-                {selected.steps.map((s) => (
-                  <div key={s.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-white">
-                        Phase {s.phase}: {s.title}
-                      </span>
-                      <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
-                        {s.status}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px] text-slate-400">{s.description}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex gap-2">
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="space-y-4">
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
+              <Sparkles className="h-4 w-4 text-cyan-400" /> New or Existing Project Plan
+            </h2>
+            <div className="space-y-2.5">
               <input
-                value={redirectText}
-                onChange={(e) => setRedirectText(e.target.value)}
-                placeholder="Steer / redirect build direction at any moment..."
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="project-slug (reuses existing if present)"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500"
+              />
+              <textarea
+                value={newGoal}
+                onChange={(e) => setNewGoal(e.target.value)}
+                rows={3}
+                placeholder="Describe what to build or extend..."
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500"
               />
               <button
-                onClick={async () => {
-                  if (!redirectText.trim()) return
-                  setSelected(await cortexApi.redirectBuild(selected.project_name, redirectText.trim()))
-                  setRedirectText('')
-                  onToast('Redirect instruction applied')
-                }}
-                className="flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-2 text-xs font-medium text-cyan-300 hover:bg-slate-700"
+                onClick={() => void createPlan()}
+                className="w-full rounded-lg bg-cyan-600 py-2 text-xs font-medium text-white hover:bg-cyan-500"
               >
-                <Compass className="h-3.5 w-3.5" /> Redirect
+                Generate Editable Action Plan
               </button>
             </div>
+          </section>
 
-            {Object.keys(selected.components).length > 0 && (
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
+              <FolderGit2 className="h-4 w-4 text-emerald-400" /> Managed Projects ({projects.length})
+            </h2>
+            <div className="space-y-2">
+              {projects.length === 0 && <p className="text-xs text-slate-500">No projects yet.</p>}
+              {projects.map((p) => (
+                <button
+                  key={p.name}
+                  onClick={() => void openProject(p.name)}
+                  className={`w-full rounded-lg border p-2.5 text-left transition ${
+                    selected?.project_name === p.name
+                      ? 'border-cyan-500/60 bg-cyan-500/10'
+                      : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs font-semibold text-white">{p.name}</span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">{p.lifecycle}</span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-400">
+                    Steps: {p.steps_completed}/{p.steps_total}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-2">
+          {!selected ? (
+            <div className="flex h-64 flex-col items-center justify-center gap-2 text-sm text-slate-500">
+              <Activity className="h-5 w-5 text-slate-600" />
+              <span>Select a project or generate an Action Plan to inspect checkpoints, options &amp; component audits.</span>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-mono text-lg font-semibold text-white">{selected.project_name}</h2>
+                  <p className="text-xs text-slate-400">{selected.goal}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {selected.lifecycle === 'awaiting_plan_approval' && (
+                    <>
+                      <button
+                        onClick={async () => {
+                          setSelected(await cortexApi.approvePlan(selected.project_name, false))
+                          void loadProjects()
+                        }}
+                        className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+                      >
+                        <Play className="h-3.5 w-3.5" /> Run Phase 1 Checkpoint
+                      </button>
+                      <button
+                        onClick={async () => {
+                          setSelected(await cortexApi.approvePlan(selected.project_name, true))
+                          void loadProjects()
+                        }}
+                        className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                      >
+                        Run All Phases
+                      </button>
+                    </>
+                  )}
+                  {(selected.lifecycle === 'checkpoint_paused' || selected.lifecycle === 'paused') && (
+                    <button
+                      onClick={async () => {
+                        setSelected(await cortexApi.resumeBuild(selected.project_name, false))
+                        void loadProjects()
+                      }}
+                      className="flex items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-500"
+                    >
+                      <Play className="h-3.5 w-3.5" /> Resume Next Phase
+                    </button>
+                  )}
+                  <button
+                    onClick={async () => {
+                      setSelected(await cortexApi.pauseBuild(selected.project_name))
+                      void loadProjects()
+                    }}
+                    className="flex items-center gap-1 rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-1.5 text-xs text-amber-300 hover:bg-amber-900/40"
+                  >
+                    <Pause className="h-3.5 w-3.5" /> Pause
+                  </button>
+                  <button
+                    onClick={async () => {
+                      const res = await cortexApi.promoteProject(selected.project_name)
+                      onToast(`Promoted to ${res.exported_path}`)
+                      void openProject(selected.project_name)
+                    }}
+                    className="flex items-center gap-1 rounded-lg border border-violet-700/60 bg-violet-950/40 px-3 py-1.5 text-xs text-violet-300 hover:bg-violet-900/40"
+                  >
+                    <Rocket className="h-3.5 w-3.5" /> Promote to PC
+                  </button>
+                </div>
+              </div>
+
+              {selected.options.length > 0 && (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {selected.options.map((opt) => (
+                    <div key={opt.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+                      <div className="text-xs font-medium text-slate-200">{opt.label}</div>
+                      <select
+                        value={opt.selected}
+                        onChange={(e) => void updateOption(opt.id, e.target.value)}
+                        className="mt-1.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-cyan-300"
+                      >
+                        {opt.choices.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div>
-                <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> Component Audit Status
-                </h3>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {Object.values(selected.components).map((c) => (
-                    <div key={c.path} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Action Plan Steps</h3>
+                <div className="space-y-2">
+                  {selected.steps.map((s) => (
+                    <div key={s.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-[11px] text-slate-200">{c.path}</span>
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                          {c.status}
+                        <span className="text-xs font-semibold text-white">
+                          Phase {s.phase}: {s.title}
                         </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] text-slate-400">
+                            {s.worker_mode} · {s.subsystem}
+                          </span>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                            {s.status}
+                          </span>
+                        </div>
                       </div>
-                      {c.reasons.length > 0 && (
-                        <p className="mt-1 text-[11px] text-slate-400">{c.reasons.join('; ')}</p>
+                      <p className="mt-1 text-[11px] text-slate-400">{s.description}</p>
+                      {s.last_error && (
+                        <p className="mt-1 font-mono text-[10px] text-rose-300">Error: {s.last_error}</p>
                       )}
                     </div>
                   ))}
                 </div>
               </div>
-            )}
-          </div>
-        )}
-      </section>
+
+              <div className="flex gap-2">
+                <input
+                  value={redirectText}
+                  onChange={(e) => setRedirectText(e.target.value)}
+                  placeholder="Steer / redirect build direction at any moment..."
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                />
+                <button
+                  onClick={async () => {
+                    if (!redirectText.trim()) return
+                    setSelected(await cortexApi.redirectBuild(selected.project_name, redirectText.trim()))
+                    setRedirectText('')
+                    onToast('Redirect instruction applied')
+                  }}
+                  className="flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-2 text-xs font-medium text-cyan-300 hover:bg-slate-700"
+                >
+                  <Compass className="h-3.5 w-3.5" /> Redirect
+                </button>
+              </div>
+
+              {Object.keys(selected.components).length > 0 && (
+                <div>
+                  <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> Component Audit Status
+                  </h3>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {Object.values(selected.components).map((c) => (
+                      <div key={c.path} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-mono text-[11px] text-slate-200">{c.path}</span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                            {c.status}
+                          </span>
+                        </div>
+                        {c.reasons.length > 0 && (
+                          <p className="mt-1 text-[11px] text-slate-400">{c.reasons.join('; ')}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   )
 }

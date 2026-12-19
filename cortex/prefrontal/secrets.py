@@ -105,3 +105,98 @@ def assert_no_inline_secrets(data: Any, path: str = "") -> None:
                     f"Value at '{path}' looks like a raw API key/token. "
                     "Move it to .env and store only the environment variable name in brain.toml."
                 )
+
+
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,64}$")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _default_env_path() -> Path:
+    return Path(os.getenv("BRAIN_ENV_PATH", str(_REPO_ROOT / ".env"))).resolve()
+
+
+def _format_env_value(value: str) -> str:
+    """Safely serialize a single-line secret value for `.env`."""
+    if any(ch in value for ch in (" ", "\t", "#", '"', "'")):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return value
+
+
+def set_env_secret(
+    env_name: str,
+    value: str,
+    *,
+    allowed_names: set[str] | frozenset[str],
+    env_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Write-only helper to persist an allowlisted API key strictly to Desktop's `.env` (chmod 600)."""
+    name = (env_name or "").strip()
+    if not _ENV_NAME_RE.match(name) or name not in allowed_names:
+        raise ValueError(f"Environment variable '{name}' is not in the permitted provider secret allowlist.")
+    if not isinstance(value, str):
+        raise TypeError("Secret value must be a string.")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Secret value cannot be empty. Use DELETE to clear a secret.")
+    if len(cleaned) > 512 or any(bad in cleaned for bad in ("\n", "\r", "\x00")):
+        raise ValueError("Invalid secret format (must be a single line <= 512 chars).")
+
+    target = Path(env_path).resolve() if env_path is not None else _default_env_path()
+    lines = target.read_text(encoding="utf-8").splitlines() if target.is_file() else []
+    new_line = f"{name}={_format_env_value(cleaned)}"
+    key_prefix = f"{name}="
+
+    updated = False
+    out_lines: list[str] = []
+    for ln in lines:
+        stripped = ln.lstrip()
+        if stripped.startswith((key_prefix, f"export {key_prefix}")):
+            if not updated:
+                out_lines.append(new_line)
+                updated = True
+            continue
+        out_lines.append(ln)
+    if not updated:
+        if out_lines and out_lines[-1].strip():
+            out_lines.append("")
+        out_lines.append(new_line)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".env.tmp")
+    tmp.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(target)
+    os.chmod(target, 0o600)
+
+    os.environ[name] = cleaned
+    return {"ok": True, "env_name": name, "secret_configured": True}
+
+
+def clear_env_secret(
+    env_name: str,
+    *,
+    allowed_names: set[str] | frozenset[str],
+    env_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Remove an allowlisted secret from Desktop's `.env` and process environment."""
+    name = (env_name or "").strip()
+    if not _ENV_NAME_RE.match(name) or name not in allowed_names:
+        raise ValueError(f"Environment variable '{name}' is not in the permitted provider secret allowlist.")
+
+    target = Path(env_path).resolve() if env_path is not None else _default_env_path()
+    if target.is_file():
+        lines = target.read_text(encoding="utf-8").splitlines()
+        key_prefix = f"{name}="
+        out_lines = [
+            ln for ln in lines
+            if not (ln.lstrip().startswith(key_prefix) or ln.lstrip().startswith(f"export {key_prefix}"))
+        ]
+        tmp = target.with_suffix(".env.tmp")
+        tmp.write_text(("\n".join(out_lines) + "\n") if out_lines else "", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(target)
+        os.chmod(target, 0o600)
+
+    os.environ.pop(name, None)
+    return {"ok": True, "env_name": name, "secret_configured": False}

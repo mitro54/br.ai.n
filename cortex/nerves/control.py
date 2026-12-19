@@ -15,13 +15,21 @@ from cortex.brainstem.status import get_node_status
 from cortex.cerebellum import planner, projects, runner
 from cortex.cerebellum.pipeline import is_pipeline_active
 from cortex.cerebellum.state import load_project_state
+from cortex.cerebellum.telemetry import activity_hub
 from cortex.cerebellum.templates import run_out_of_isolation_tests
 from cortex.hippocampus import kb_ingest, kb_merge, openwebui_sync
 from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
 from cortex.prefrontal.config import get_config, save_config
 from cortex.prefrontal.scanner import scan_hardware_and_models
-from cortex.prefrontal.secrets import assert_no_inline_secrets
-from cortex.synapses.catalog import refresh_all_provider_catalogs
+from cortex.prefrontal.secrets import (
+    assert_no_inline_secrets,
+    clear_env_secret,
+    set_env_secret,
+)
+from cortex.synapses.catalog import (
+    refresh_all_provider_catalogs,
+    refresh_provider_catalog,
+)
 from cortex.synapses.paid import PaidProviderError, fetch_provider_models, spend_tracker
 from cortex.synapses.registry import (
     discover_local_ggufs,
@@ -253,6 +261,97 @@ async def control_provider_models(provider_name: str):
         return JSONResponse(content=data)
     except PaidProviderError as e:
         return JSONResponse(status_code=404, content={"error": str(e)})
+
+
+def _allowed_provider_secret_names() -> set[str]:
+    cfg = get_config()
+    return {pcfg.api_key_env for pcfg in cfg.paid_providers.values() if pcfg.api_key_env}
+
+
+@router.put("/secrets/{env_name}")
+async def control_set_secret(env_name: str, request: Request):
+    """Write-only endpoint storing a paid provider API key strictly in Desktop's `.env` (chmod 600)."""
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+
+    value = str(body.get("value") or "")
+    try:
+        res = set_env_secret(env_name, value, allowed_names=_allowed_provider_secret_names())
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+    cfg = get_config()
+    synced: list[str] = []
+    for pname, pcfg in cfg.paid_providers.items():
+        if pcfg.api_key_env == env_name:
+            await refresh_provider_catalog(pname, force=True)
+            synced.append(pname)
+
+    local_models = await _collect_local_model_names()
+    return JSONResponse(content={
+        **res,
+        "synced_providers": synced,
+        "routing": get_routing_matrix_snapshot(local_models=local_models),
+    })
+
+
+@router.delete("/secrets/{env_name}")
+async def control_clear_secret(env_name: str):
+    """Clear an allowlisted paid provider API key from Desktop's `.env`."""
+    try:
+        res = clear_env_secret(env_name, allowed_names=_allowed_provider_secret_names())
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    local_models = await _collect_local_model_names()
+    return JSONResponse(content={
+        **res,
+        "routing": get_routing_matrix_snapshot(local_models=local_models),
+    })
+
+
+@router.get("/swarm/activity")
+async def control_swarm_activity(project: str | None = None, limit: int = 80):
+    """Return an instant checkpoint snapshot of all live/recent build & swarm agents."""
+    return JSONResponse(content=activity_hub.snapshot(project_name=project or None, limit=max(1, min(limit, 200))))
+
+
+@router.get("/swarm/events")
+async def control_swarm_events(request: Request, project: str | None = None):
+    """Server-Sent Events (SSE) live activity stream for active agents & subagent swarms."""
+    proj_filter = (project or "").strip() or None
+
+    async def _stream():
+        snap = activity_hub.snapshot(project_name=proj_filter)
+        yield f"event: snapshot\ndata: {json.dumps(snap)}\n\n".encode()
+
+        q = activity_hub.subscribe()
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=10.0)
+                except TimeoutError:
+                    yield b": keepalive\n\n"
+                    continue
+                if proj_filter:
+                    item = msg.get("agent") or msg.get("event") or {}
+                    if item.get("project_name") != proj_filter:
+                        continue
+                ev_type = msg.get("type", "event")
+                yield f"event: {ev_type}\ndata: {json.dumps(msg)}\n\n".encode()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            activity_hub.unsubscribe(q)
+
+    return StreamingResponse(
+        _stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/spend")

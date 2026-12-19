@@ -134,6 +134,53 @@ export interface KBEntry {
   source: string
 }
 
+export interface KBMergeResult {
+  source_namespace: string
+  target_namespace: string
+  dry_run: boolean
+  conflict_policy: 'skip' | 'overwrite' | 'rename'
+  matched: number
+  added: string[]
+  overwritten: string[]
+  renamed: string[]
+  skipped: string[]
+  unchanged: string[]
+}
+
+export interface AgentStatusCard {
+  agent_id: string
+  project_name: string
+  step_id: string
+  role: string
+  model: string
+  target: 'local' | 'paid' | string
+  status: 'queued' | 'thinking' | 'tool_call' | 'verifying' | 'completed' | 'failed' | 'paused' | string
+  current_action: string
+  current_file: string
+  tool_calls_count: number
+  started_at: number
+  updated_at: number
+  elapsed_s: number
+}
+
+export interface ActivityEvent {
+  id: number
+  ts: number
+  project_name: string
+  agent_id: string
+  role: string
+  kind: string
+  message: string
+  detail: string
+}
+
+export interface SwarmActivitySnapshot {
+  active_count: number
+  agents: AgentStatusCard[]
+  events: ActivityEvent[]
+  ts: number
+}
+
 export interface HardwareScanReport {
   gpu: GpuMetrics | null
   gui: GuiStatus

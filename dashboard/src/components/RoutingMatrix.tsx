@@ -36,6 +36,9 @@ export function RoutingMatrix({ onToast }: Props) {
   const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({})
   const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({})
   const [customModelDrafts, setCustomModelDrafts] = useState<Record<string, string>>({})
+  const [openKeyEditor, setOpenKeyEditor] = useState<string | null>(null)
+  const [keyDraft, setKeyDraft] = useState('')
+  const [savingKey, setSavingKey] = useState(false)
 
   const load = async () => {
     try {
@@ -153,6 +156,37 @@ export function RoutingMatrix({ onToast }: Props) {
       onToast(`Sync all error: ${(e as Error).message}`)
     } finally {
       setSyncingAll(false)
+    }
+  }
+
+  const saveApiKey = async (envName: string, providerName: string) => {
+    if (!keyDraft.trim()) return
+    setSavingKey(true)
+    try {
+      const res = await cortexApi.setSecret(envName, keyDraft.trim())
+      setRouting(res.routing)
+      setKeyDraft('')
+      setOpenKeyEditor(null)
+      onToast(`Saved ${envName} strictly to Desktop .env & synced ${providerName}`)
+    } catch (e) {
+      onToast(`Key save error: ${(e as Error).message}`)
+    } finally {
+      setSavingKey(false)
+    }
+  }
+
+  const clearApiKey = async (envName: string) => {
+    setSavingKey(true)
+    try {
+      const res = await cortexApi.clearSecret(envName)
+      setRouting(res.routing)
+      setKeyDraft('')
+      setOpenKeyEditor(null)
+      onToast(`Cleared ${envName} from Desktop .env`)
+    } catch (e) {
+      onToast(`Key clear error: ${(e as Error).message}`)
+    } finally {
+      setSavingKey(false)
     }
   }
 
@@ -368,16 +402,21 @@ export function RoutingMatrix({ onToast }: Props) {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold capitalize text-white">{p.name}</span>
-                    <span
-                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+                    <button
+                      onClick={() => {
+                        setKeyDraft('')
+                        setOpenKeyEditor(openKeyEditor === p.name ? null : p.name)
+                      }}
+                      title={`Write-only: saves ${p.api_key_env} strictly to Desktop .env`}
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition ${
                         p.secret_configured
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : 'bg-slate-800 text-slate-400'
+                          ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                          : 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
                       }`}
                     >
                       <KeyRound className="h-2.5 w-2.5" />
-                      {p.secret_configured ? p.api_key_env : `Set ${p.api_key_env}`}
-                    </span>
+                      {p.secret_configured ? `${p.api_key_env} ✓` : `Set ${p.api_key_env}`}
+                    </button>
                     {p.catalog_source && p.catalog_source !== 'none' && (
                       <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] text-slate-400">
                         {p.catalog_source} · {models.length}
@@ -408,6 +447,49 @@ export function RoutingMatrix({ onToast }: Props) {
                     </button>
                   </div>
                 </div>
+
+                {/* Write-only API key editor (saves strictly to Desktop .env, never returned) */}
+                {openKeyEditor === p.name && (
+                  <div className="space-y-1.5 rounded-md border border-cyan-500/30 bg-slate-900/90 p-2">
+                    <div className="flex items-center justify-between text-[10px] text-slate-400">
+                      <span>
+                        Write-only: saves <code className="text-cyan-300">{p.api_key_env}</code> strictly to Desktop{' '}
+                        <code className="text-slate-300">.env</code> (chmod 600)
+                      </span>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={keyDraft}
+                        onChange={(e) => setKeyDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && keyDraft.trim()) {
+                            void saveApiKey(p.api_key_env, p.name)
+                          }
+                        }}
+                        placeholder={p.secret_configured ? 'Enter new key to replace...' : `Paste ${p.api_key_env}...`}
+                        className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] text-white focus:border-cyan-500 focus:outline-none"
+                      />
+                      <button
+                        disabled={savingKey || !keyDraft.trim()}
+                        onClick={() => void saveApiKey(p.api_key_env, p.name)}
+                        className="rounded bg-cyan-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
+                      >
+                        Save
+                      </button>
+                      {p.secret_configured && (
+                        <button
+                          disabled={savingKey}
+                          onClick={() => void clearApiKey(p.api_key_env)}
+                          className="rounded border border-rose-800/60 bg-rose-950/50 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-900/60 disabled:opacity-50"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Default model selector */}
                 <div className="grid gap-2 sm:grid-cols-12">

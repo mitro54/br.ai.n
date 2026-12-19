@@ -910,6 +910,62 @@ async def control_routing_proxy(request: Request):
         return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
 
 
+@app.put("/api/v1/control/secrets/{env_name}")
+@app.delete("/api/v1/control/secrets/{env_name}")
+async def control_secrets_proxy(env_name: str, request: Request):
+    """Proxy write-only API key updates straight to Desktop `.env` (NEVER stored on Pi)."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    url = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/secrets/{env_name}"
+    try:
+        if request.method == "PUT":
+            body = await request.json()
+            resp = await http_client.put(url, json=body, timeout=25.0)
+        else:
+            resp = await http_client.delete(url, timeout=15.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable (keys are only stored on Desktop): {e}"})
+
+
+@app.get("/api/v1/control/swarm/activity")
+async def control_swarm_activity_proxy(request: Request):
+    """Proxy live agent/swarm checkpoint snapshot from Desktop."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    qs = f"?{request.url.query}" if request.url.query else ""
+    try:
+        resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/swarm/activity{qs}", timeout=10.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+
+
+@app.get("/api/v1/control/swarm/events")
+async def control_swarm_events_proxy(request: Request):
+    """Relay live SSE agent/swarm feed from Desktop through the Pi Router."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    qs = f"?{request.url.query}" if request.url.query else ""
+    target = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/swarm/events{qs}"
+
+    async def _relay():
+        try:
+            async with http_client.stream("GET", target, timeout=None) as resp:
+                async for chunk in resp.aiter_bytes():
+                    if await request.is_disconnected():
+                        break
+                    yield chunk
+        except (httpx.HTTPError, OSError, asyncio.CancelledError):
+            pass
+
+    return StreamingResponse(
+        _relay(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/api/v1/control/providers/sync-all")
 async def control_sync_all_providers_proxy():
     """Proxy force-refresh of all paid provider model catalogs to Desktop."""

@@ -53,8 +53,11 @@
 - `POST /api/v1/control/providers/sync-all`
 - `GET /api/v1/control/providers/{provider_name}/models`
 - `GET, PATCH /api/v1/control/routing`
+- `PUT, DELETE /api/v1/control/secrets/{env_name}`
 - `GET /api/v1/control/spend`
 - `GET /api/v1/control/status`
+- `GET /api/v1/control/swarm/activity`
+- `GET /api/v1/control/swarm/events`
 - `GET /api/v1/control/sync-snapshot`
 - `GET /health`
 - `POST /internal/model/load`

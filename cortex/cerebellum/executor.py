@@ -26,6 +26,7 @@ import httpx
 
 from cortex.brainstem import vram
 from cortex.cerebellum.state import PlanStep, ProjectBuildState
+from cortex.cerebellum.telemetry import activity_hub
 from cortex.cerebellum.templates import run_out_of_isolation_tests
 from cortex.hippocampus.kb_ingest import assert_safe_ingest_path
 from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
@@ -530,19 +531,70 @@ async def execute_coding_step(
         if decision.target == "paid"
         else (decision.model or "local-expert")
     )
+    agent_id = f"{build_state.project_name}:{step.id}"
     call_fn = llm_call or _default_llm_call
     messages = _build_step_messages(build_state, step, steering)
     touched_files: set[str] = set()
     tool_calls_count = 0
     final_summary = ""
 
-    for _turn in range(max_tool_turns):
+    activity_hub.upsert_agent(
+        agent_id=agent_id,
+        project_name=build_state.project_name,
+        step_id=step.id,
+        role=step.subsystem,
+        model=model_label,
+        target=decision.target,
+        status="thinking",
+        current_action=f"Starting {step.title}",
+        current_file=step.files[0] if step.files else "",
+        tool_calls_count=0,
+    )
+    activity_hub.emit(
+        project_name=build_state.project_name,
+        agent_id=agent_id,
+        role=step.subsystem,
+        kind="agent_started",
+        message=f"Started {step.title} on {model_label} ({decision.target})",
+    )
+
+    for turn_idx in range(max_tool_turns):
+        activity_hub.upsert_agent(
+            agent_id=agent_id,
+            project_name=build_state.project_name,
+            step_id=step.id,
+            role=step.subsystem,
+            model=model_label,
+            target=decision.target,
+            status="thinking",
+            current_action=f"Reasoning (turn {turn_idx + 1}/{max_tool_turns})",
+            tool_calls_count=tool_calls_count,
+        )
         try:
             resp = await call_fn(messages, CODING_TOOLS, decision)
         except (PaidProviderError, httpx.HTTPError, RuntimeError, OSError) as e:
+            err_msg = f"LLM execution failed ({model_label}): {e}"
+            activity_hub.upsert_agent(
+                agent_id=agent_id,
+                project_name=build_state.project_name,
+                step_id=step.id,
+                role=step.subsystem,
+                model=model_label,
+                target=decision.target,
+                status="failed",
+                current_action=err_msg[:200],
+                tool_calls_count=tool_calls_count,
+            )
+            activity_hub.emit(
+                project_name=build_state.project_name,
+                agent_id=agent_id,
+                role=step.subsystem,
+                kind="failed",
+                message=err_msg,
+            )
             return CodingStepResult(
                 ok=False,
-                error=f"LLM execution failed ({model_label}): {e}",
+                error=err_msg,
                 touched_files=sorted(touched_files | set(step.files)),
                 tool_calls_count=tool_calls_count,
                 model_used=model_label,
@@ -578,6 +630,34 @@ async def execute_coding_step(
             else:
                 parsed_args = {}
 
+            target_hint = str(
+                parsed_args.get("path")
+                or parsed_args.get("command")
+                or parsed_args.get("query")
+                or parsed_args.get("title")
+                or parsed_args.get("subdir")
+                or ""
+            )
+            activity_hub.upsert_agent(
+                agent_id=agent_id,
+                project_name=build_state.project_name,
+                step_id=step.id,
+                role=step.subsystem,
+                model=model_label,
+                target=decision.target,
+                status="tool_call",
+                current_action=f"{fn_name}({target_hint[:80]})",
+                current_file=str(parsed_args.get("path") or ""),
+                tool_calls_count=tool_calls_count,
+            )
+            activity_hub.emit(
+                project_name=build_state.project_name,
+                agent_id=agent_id,
+                role=step.subsystem,
+                kind="tool_call",
+                message=f"{fn_name}: {target_hint[:120]}" if target_hint else fn_name,
+            )
+
             tool_out = await _dispatch_tool(fn_name, parsed_args, build_state.project_dir, touched_files)
             messages.append({
                 "role": "tool",
@@ -592,6 +672,25 @@ async def execute_coding_step(
     tests_passed = True
     verify_error = ""
     if run_verification:
+        verify_label = step.verification_cmd.strip() if step.verification_cmd else "out-of-isolation tests"
+        activity_hub.upsert_agent(
+            agent_id=agent_id,
+            project_name=build_state.project_name,
+            step_id=step.id,
+            role=step.subsystem,
+            model=model_label,
+            target=decision.target,
+            status="verifying",
+            current_action=f"Running {verify_label[:80]}",
+            tool_calls_count=tool_calls_count,
+        )
+        activity_hub.emit(
+            project_name=build_state.project_name,
+            agent_id=agent_id,
+            role=step.subsystem,
+            kind="verifying",
+            message=f"Verifying step with `{verify_label}`",
+        )
         if step.verification_cmd and step.verification_cmd.strip():
             v_res = await run_safe_project_command(build_state.project_dir, step.verification_cmd)
             tests_passed = bool(v_res.get("ok"))
@@ -604,6 +703,25 @@ async def execute_coding_step(
                 verify_error = str(t_res.get("output") or "Out-of-isolation tests failed.")[-1500:]
 
     all_touched = sorted(touched_files | set(step.files))
+    activity_hub.upsert_agent(
+        agent_id=agent_id,
+        project_name=build_state.project_name,
+        step_id=step.id,
+        role=step.subsystem,
+        model=model_label,
+        target=decision.target,
+        status="completed" if tests_passed else "failed",
+        current_action=final_summary[:180] if tests_passed else verify_error[:180],
+        tool_calls_count=tool_calls_count,
+    )
+    activity_hub.emit(
+        project_name=build_state.project_name,
+        agent_id=agent_id,
+        role=step.subsystem,
+        kind="completed" if tests_passed else "failed",
+        message=f"Completed {step.id}" if tests_passed else f"Verification failed for {step.id}",
+        detail=final_summary[:400] if tests_passed else verify_error[:400],
+    )
     return CodingStepResult(
         ok=tests_passed,
         summary=f"[{model_label}] {final_summary}"[:600],

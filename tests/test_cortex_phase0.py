@@ -12,7 +12,12 @@ from unittest.mock import AsyncMock, MagicMock
 import orchestrator
 import router
 from cortex.prefrontal.config import BrainConfig, get_config, save_config
-from cortex.prefrontal.secrets import assert_no_inline_secrets, is_secret_configured
+from cortex.prefrontal.secrets import (
+    assert_no_inline_secrets,
+    clear_env_secret,
+    is_secret_configured,
+    set_env_secret,
+)
 
 
 def test_brain_toml_loads_and_merges_models_json():
@@ -128,11 +133,58 @@ async def test_control_plane_endpoints_and_pi_status():
     print("test_control_plane_endpoints_and_pi_status passed!")
 
 
+def test_write_only_env_secret_manager():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        env_path = Path(tmpdir) / ".env"
+        env_path.write_text("# Keep this comment\nWAKER_TOKEN=keep-me\n", encoding="utf-8")
+        allowed = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"}
+
+        orig = os.environ.get("OPENAI_API_KEY")
+        try:
+            # Allowlisted key writes cleanly with chmod 600 and preserves existing lines
+            res = set_env_secret("OPENAI_API_KEY", "sk-test-new-key-99999999", allowed_names=allowed, env_path=env_path)
+            assert res == {"ok": True, "env_name": "OPENAI_API_KEY", "secret_configured": True}
+            assert os.environ.get("OPENAI_API_KEY") == "sk-test-new-key-99999999"
+            raw = env_path.read_text(encoding="utf-8")
+            assert "# Keep this comment" in raw
+            assert "WAKER_TOKEN=keep-me" in raw
+            assert "OPENAI_API_KEY=sk-test-new-key-99999999" in raw
+            assert (env_path.stat().st_mode & 0o777) == 0o600
+
+            # Disallowed env var (e.g. PATH or WAKER_TOKEN) is rejected
+            for bad_name in ("PATH", "LD_PRELOAD", "WAKER_TOKEN"):
+                try:
+                    set_env_secret(bad_name, "evil", allowed_names=allowed, env_path=env_path)
+                    raise AssertionError(f"Expected {bad_name} to be blocked")
+                except ValueError:
+                    pass
+
+            # Newline injection in value is rejected
+            try:
+                set_env_secret("OPENAI_API_KEY", "sk-abc\nWAKER_TOKEN=hacked", allowed_names=allowed, env_path=env_path)
+                raise AssertionError("Expected newline injection to be blocked")
+            except ValueError:
+                pass
+
+            # Clear removes only the target key
+            c_res = clear_env_secret("OPENAI_API_KEY", allowed_names=allowed, env_path=env_path)
+            assert c_res["secret_configured"] is False
+            assert "OPENAI_API_KEY" not in os.environ
+            assert "WAKER_TOKEN=keep-me" in env_path.read_text(encoding="utf-8")
+        finally:
+            if orig is None:
+                os.environ.pop("OPENAI_API_KEY", None)
+            else:
+                os.environ["OPENAI_API_KEY"] = orig
+    print("test_write_only_env_secret_manager passed!")
+
+
 async def main():
     test_brain_toml_loads_and_merges_models_json()
     test_secret_isolation_rejects_raw_keys_and_values()
     test_public_snapshot_never_exposes_env_secrets()
     test_save_and_reload_brain_toml_roundtrip()
+    test_write_only_env_secret_manager()
     await test_control_plane_endpoints_and_pi_status()
 
 

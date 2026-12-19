@@ -17,6 +17,7 @@ from cortex.cerebellum.state import (
     summarize_state_markdown,
 )
 from cortex.cerebellum.swarm import SwarmRunner, SwarmTask
+from cortex.cerebellum.telemetry import activity_hub
 from cortex.hippocampus.kb_store import KBStore
 from cortex.thalamus.policy import RouteDecision
 
@@ -196,6 +197,9 @@ def test_phase3_routes_and_router_classification():
         "/api/v1/control/projects/{name}/redirect",
         "/api/v1/control/projects/{name}/promote",
         "/api/v1/control/projects/{name}/test",
+        "/api/v1/control/swarm/activity",
+        "/api/v1/control/swarm/events",
+        "/api/v1/control/secrets/{env_name}",
     ):
         assert expected in paths, f"Missing Phase 3 route: {expected}"
     print("test_phase3_routes_and_router_classification passed!")
@@ -306,6 +310,11 @@ async def test_real_coding_step_executor_tools_security_and_kb():
         assert not (projects_root / "escaped.py").exists()
         kb_hits = temp_kb.search("Modular Python Math Skill")
         assert len(kb_hits) == 1
+
+        # Verify live activity hub captured the agent card & tool_call events
+        snap = activity_hub.snapshot(project_name="calc-app")
+        assert any(a["step_id"] == step.id and a["status"] == "completed" for a in snap["agents"])
+        assert any(e["kind"] == "tool_call" for e in snap["events"])
     print("test_real_coding_step_executor_tools_security_and_kb passed!")
 
 

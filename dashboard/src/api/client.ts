@@ -1,10 +1,12 @@
 import type {
   HardwareScanReport,
   KBEntry,
+  KBMergeResult,
   NodeStatusResponse,
   ProjectBuildState,
   ProjectListItem,
   RoutingSnapshot,
+  SwarmActivitySnapshot,
 } from '../types/cortex'
 
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -59,6 +61,20 @@ export const cortexApi = {
       '/api/v1/control/providers/sync-all',
       { method: 'POST' },
     ),
+  setSecret: (envName: string, value: string) =>
+    apiJson<{ ok: boolean; env_name: string; secret_configured: boolean; synced_providers: string[]; routing: RoutingSnapshot }>(
+      `/api/v1/control/secrets/${encodeURIComponent(envName)}`,
+      { method: 'PUT', body: JSON.stringify({ value }) },
+    ),
+  clearSecret: (envName: string) =>
+    apiJson<{ ok: boolean; env_name: string; secret_configured: boolean; routing: RoutingSnapshot }>(
+      `/api/v1/control/secrets/${encodeURIComponent(envName)}`,
+      { method: 'DELETE' },
+    ),
+  getSwarmActivity: (project = '') => {
+    const qs = project ? `?project=${encodeURIComponent(project)}` : ''
+    return apiJson<SwarmActivitySnapshot>(`/api/v1/control/swarm/activity${qs}`)
+  },
   getSpend: () => apiJson<{ date: string; total_today_usd: number }>('/api/v1/control/spend'),
 
   // Projects & Checkpointed Builds
@@ -113,9 +129,24 @@ export const cortexApi = {
       method: 'POST',
       body: JSON.stringify({ url, namespace }),
     }),
-  mergeKB: (source_namespace: string, target_namespace: string, dry_run = true) =>
-    apiJson<{ added: string[]; skipped: string[]; unchanged: string[]; dry_run: boolean }>('/api/v1/control/kb/merge', {
+  ingestKBPath: (path: string, namespace = 'core', kind = 'doc', isDirectory = true) =>
+    apiJson<{ count?: number; entries?: KBEntry[]; id?: string }>(
+      isDirectory ? '/api/v1/control/kb/ingest/directory' : '/api/v1/control/kb/ingest/file',
+      {
+        method: 'POST',
+        body: JSON.stringify({ path, namespace, kind }),
+      },
+    ),
+  mergeKB: (payload: {
+    source_namespace: string
+    target_namespace: string
+    kinds?: string[]
+    entry_ids?: string[]
+    conflict_policy?: 'skip' | 'overwrite' | 'rename'
+    dry_run?: boolean
+  }) =>
+    apiJson<KBMergeResult>('/api/v1/control/kb/merge', {
       method: 'POST',
-      body: JSON.stringify({ source_namespace, target_namespace, dry_run }),
+      body: JSON.stringify(payload),
     }),
 }
