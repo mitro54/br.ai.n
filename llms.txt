@@ -41,7 +41,12 @@
 - `POST /api/v1/control/kb/merge`
 - `GET /api/v1/control/kb/openwebui/export`
 - `POST /api/v1/control/kb/openwebui/import`
+- `POST /api/v1/control/owui/chat`
+- `GET /api/v1/control/owui/chats`
+- `GET /api/v1/control/owui/chats/{chat_id}`
+- `GET /api/v1/control/owui/status`
 - `GET /api/v1/control/projects`
+- `POST /api/v1/control/projects/adopt`
 - `POST /api/v1/control/projects/{name}/approve`
 - `POST /api/v1/control/projects/{name}/pause`
 - `POST, PATCH /api/v1/control/projects/{name}/plan`

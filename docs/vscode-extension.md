@@ -55,16 +55,22 @@ Open VS Code Settings (`Ctrl+,`), search for **`brain.apiUrl`**, and point it to
 Open a project folder in VS Code and click the **circuit-board icon (`br.ai.n Cortex`)** in the left Activity Bar.
 
 ### Sidebar Panels
-1. **Component Audit & Verification (`brain.auditView`)**
+1. **Project Chat (Open WebUI Sync) (`brain.chatView`)**
+   - Discuss any open project directly inside VS Code with automatic repo file tree, symbol skeleton, and currently open editor file context.
+   - Select any model (`Bob`, local Qwen4/Ollama/GGUFs, or enabled paid providers).
+   - When `OPENWEBUI_API_KEY` is configured in Desktop `.env` (pointing `OPENWEBUI_URL` to your Open WebUI instance), every thread syncs live into Open WebUI's sidebar (and can be continued on your phone via Telegram `/chats`!).
+
+2. **Component Audit & Verification (`brain.auditView`)**
    - Reads `.brain/state.json` from the open workspace and updates live via a file watcher whenever files change.
+   - On any random git repo not yet tracked by `br.ai.n`, click **Adopt & Scan** (`br.ai.n: Adopt Current Workspace & Scan Files`) to index existing files in place (`pending`) without touching any source code.
    - Displays every tracked component with its status icon:
      - `verified_audited` — Tests passed and audit complete
      - `tests_passing` — Tests passing, awaiting final audit
      - `needs_work` / `blocked` — Expand the item to read the exact failure reasons
-     - `pending` — Not yet executed
+     - `pending` — Not yet executed/audited
    - **Click any file** to jump straight to it in the editor.
 
-2. **Action Plan & Automations (`brain.stepsView`)**
+3. **Action Plan & Automations (`brain.stepsView`)**
    - Shows the project's lifecycle status (`awaiting_plan_approval`, `running`, `checkpoint_paused`, `paused`, `failed`, `completed`) and every Phase/Step.
    - Expand any step to inspect its description, checkpoint marker, or last blocker error.
    - Toolbar buttons at the top of the panel let you **Approve/Resume**, **Pause**, and **Redirect** with one click.

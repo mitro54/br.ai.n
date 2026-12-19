@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock
 from starlette.requests import Request
 
 import orchestrator
+from cortex.cerebellum import projects
+from cortex.hippocampus.openwebui_chats import OpenWebUIChatBridge
 from cortex.nerves.control import control_patch_config
 from cortex.nerves.telegram_bot import BrainTelegramBot, parse_allowed_ids
 from cortex.prefrontal.app import create_app
@@ -91,6 +93,7 @@ async def test_telegram_bot_auth_chat_and_notifications():
         allowed_user_ids={999},
         brain_api_url="http://localhost:8001",
         http_client=mock_client,
+        owui_bridge=OpenWebUIChatBridge(base_url="http://localhost:3000", api_key="", http_client=mock_client),
     )
 
     # Unauthorized rejected
@@ -183,8 +186,117 @@ def test_dashboard_and_vscode_artifacts_exist():
     print("test_dashboard_and_vscode_artifacts_exist passed!")
 
 
+async def test_openwebui_chat_bridge_and_telegram_sync():
+    stored_chats: dict[str, dict] = {}
+    sent_photos: list[bytes] = []
+
+    async def fake_get(url, **kwargs):
+        if url.endswith("/api/v1/chats"):
+            r = MagicMock(status_code=200)
+            r.json.return_value = [
+                {"id": cid, "title": doc["title"], "updated_at": 100}
+                for cid, doc in stored_chats.items()
+            ]
+            return r
+        if "/api/v1/chats/" in url:
+            cid = url.rsplit("/", 1)[-1]
+            doc = stored_chats.get(cid)
+            r = MagicMock(status_code=200 if doc else 404)
+            r.json.return_value = doc or {}
+            return r
+        if url.endswith("/api/v1/files/img1/content"):
+            r = MagicMock(status_code=200, content=b"\x89PNGfake", headers={"content-type": "image/png"})
+            return r
+        return MagicMock(status_code=404)
+
+    async def fake_post(url, **kwargs):
+        if url.endswith("/api/v1/chats/new"):
+            body = kwargs["json"]["chat"]
+            cid = "owui-chat-1"
+            stored_chats[cid] = {"id": cid, "title": body["title"], "chat": body}
+            r = MagicMock(status_code=200)
+            r.json.return_value = stored_chats[cid]
+            return r
+        if "/api/v1/chats/" in url:
+            cid = url.rsplit("/", 1)[-1]
+            stored_chats[cid]["chat"] = kwargs["json"]["chat"]
+            r = MagicMock(status_code=200)
+            r.json.return_value = stored_chats[cid]
+            return r
+        if url.endswith("/api/chat/completions"):
+            r = MagicMock(status_code=200)
+            r.json.return_value = {
+                "choices": [{"message": {"content": "Here is your image:\n![cat](/api/v1/files/img1/content)"}}]
+            }
+            return r
+        if "/sendPhoto" in url:
+            sent_photos.append(kwargs["files"]["photo"][1])
+            return MagicMock(status_code=200)
+        return MagicMock(status_code=200, json=dict)
+
+    mock_client = MagicMock()
+    mock_client.get = AsyncMock(side_effect=fake_get)
+    mock_client.post = AsyncMock(side_effect=fake_post)
+
+    bridge = OpenWebUIChatBridge(
+        base_url="http://localhost:3000",
+        api_key="sk-owui-test-key",
+        http_client=mock_client,
+    )
+    bot = BrainTelegramBot(
+        token="123456:fake",
+        allowed_user_ids={777},
+        brain_api_url="http://localhost:8001",
+        http_client=mock_client,
+        owui_bridge=bridge,
+    )
+
+    reply = await bot.handle_text(777, 777, "Draw a cat using ComfyUI")
+    assert "Here is your image" in reply
+    assert "owui-chat-1" in stored_chats
+    assert len(stored_chats["owui-chat-1"]["chat"]["messages"]) == 2
+    assert len(sent_photos) == 1
+
+    chats_out = await bot.handle_text(777, 777, "/chats")
+    assert "Telegram: Draw a cat" in chats_out
+
+    owui_out = await bot.handle_text(777, 777, "/owui")
+    assert "ACTIVE" in owui_out and "owui-chat-1" in owui_out
+    print("test_openwebui_chat_bridge_and_telegram_sync passed!")
+
+
+def test_adopt_external_git_workspace():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        projects_root = Path(tmpdir) / "managed_projects"
+        ext_repo = Path(tmpdir) / "my-random-git-repo"
+        (ext_repo / "src").mkdir(parents=True)
+        (ext_repo / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+        (ext_repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+
+        st = projects.adopt_workspace_project(ext_repo, projects_dir=projects_root)
+        assert st.project_name == "my-random-git-repo"
+        assert "src/app.py" in st.components
+        assert st.components["src/app.py"].status == "pending"
+        assert (ext_repo / ".brain" / "state.json").is_file()
+
+        # Adopted repo resolves cleanly by project name & appears in list_projects()
+        assert projects.resolve_project_dir("my-random-git-repo", projects_dir=projects_root) == ext_repo.resolve()
+        listed = projects.list_projects(projects_dir=projects_root)
+        assert any(p["name"] == "my-random-git-repo" and p["linked"] is True for p in listed)
+
+        # Protected system directories are refused
+        try:
+            projects.adopt_workspace_project("/etc", projects_dir=projects_root)
+            raise AssertionError("Expected PermissionError for /etc")
+        except PermissionError:
+            pass
+    print("test_adopt_external_git_workspace passed!")
+
+
 async def main():
     await test_telegram_bot_auth_chat_and_notifications()
+    await test_openwebui_chat_bridge_and_telegram_sync()
+    test_adopt_external_git_workspace()
     await test_patch_config_and_secret_rejection()
     test_dashboard_and_vscode_artifacts_exist()
 

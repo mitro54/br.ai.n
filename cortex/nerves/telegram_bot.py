@@ -24,6 +24,10 @@ from typing import Any
 
 import httpx
 
+from cortex.hippocampus.openwebui_chats import (
+    OpenWebUIChatBridge,
+    extract_messages_from_chat,
+)
 from cortex.prefrontal.secrets import load_env_once, resolve_secret
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -55,6 +59,7 @@ class BrainTelegramBot:
         allowed_user_ids: set[int] | None = None,
         brain_api_url: str | None = None,
         http_client: httpx.AsyncClient | None = None,
+        owui_bridge: OpenWebUIChatBridge | None = None,
     ) -> None:
         load_env_once()
         self.token = token or resolve_secret("TELEGRAM_BOT_TOKEN") or ""
@@ -66,10 +71,13 @@ class BrainTelegramBot:
         self.brain_api_url = (brain_api_url or os.getenv("BRAIN_API_URL", "http://localhost:8001")).rstrip("/")
         self._external_client = http_client
         self._client: httpx.AsyncClient | None = http_client
+        self.owui_bridge = owui_bridge or OpenWebUIChatBridge(http_client=http_client)
         self._offset: int = 0
         self._histories: dict[int, list[dict[str, str]]] = {}
         self._selected_models: dict[int, str] = {}
         self._last_model_list: dict[int, list[str]] = {}
+        self._owui_chat_ids: dict[int, str] = {}
+        self._last_owui_chats: dict[int, list[dict[str, Any]]] = {}
         self._known_project_states: dict[str, tuple[str, int]] = {}
 
     @property
@@ -96,6 +104,21 @@ class BrainTelegramBot:
                 )
             except httpx.HTTPError as e:
                 logger.warning("Telegram sendMessage failed: %s", e)
+
+    async def send_photo(self, chat_id: int, image_bytes: bytes, content_type: str = "image/png", caption: str = "") -> None:
+        """Send a generated image (e.g. from Open WebUI / ComfyUI) back as a native Telegram photo."""
+        if self._client is None or not self.token:
+            return
+        ext = "jpg" if "jpeg" in content_type or "jpg" in content_type else ("webp" if "webp" in content_type else "png")
+        try:
+            await self._client.post(
+                f"{self.tg_base}/sendPhoto",
+                data={"chat_id": str(chat_id), **({"caption": caption[:1000]} if caption else {})},
+                files={"photo": (f"image.{ext}", image_bytes, content_type)},
+                timeout=30.0,
+            )
+        except httpx.HTTPError as e:
+            logger.warning("Telegram sendPhoto failed: %s", e)
 
     async def _format_status(self) -> str:
         assert self._client is not None
@@ -149,12 +172,18 @@ class BrainTelegramBot:
 
         if lower in ("/start", "/help"):
             active_model = self._selected_models.get(chat_id, "Bob")
+            owui_state = f"Synced ({self.owui_bridge.base_url})" if self.owui_bridge.configured else "Direct (set OPENWEBUI_API_KEY in .env to sync)"
             return (
-                f"🧠 br.ai.n Telegram Gateway (Model: {active_model})\n\n"
-                "Model & Chat Controls:\n"
+                f"🧠 br.ai.n Telegram Gateway (Model: {active_model})\n"
+                f"🔗 Open WebUI Bridge: {owui_state}\n\n"
+                "Model & Open WebUI Chat Controls:\n"
                 "  /models — List all available local & paid models\n"
                 "  /model <number|name> — Switch active model (e.g. Qwen4, Paid, or Bob)\n"
-                "  /clear — Reset chat history\n\n"
+                "  /chats — List recent Open WebUI sidebar chats\n"
+                "  /chat <number|id> — Attach Telegram to an Open WebUI chat\n"
+                "  /new [title] — Start a fresh synced chat thread\n"
+                "  /owui — Check Open WebUI bridge status & active thread link\n"
+                "  /clear — Reset chat session\n\n"
                 "Informational & Host Controls:\n"
                 "  /status — Online/Busy/Offline badge + GPU VRAM\n"
                 "  /wake — Wake Desktop PC via WoL\n"
@@ -170,7 +199,72 @@ class BrainTelegramBot:
 
         if lower == "/clear":
             self._histories.pop(chat_id, None)
-            return "🧹 Chat history cleared."
+            self._owui_chat_ids.pop(chat_id, None)
+            return "🧹 Chat session reset (next message starts a fresh conversation)."
+
+        if lower == "/owui":
+            if not self.owui_bridge.configured:
+                return (
+                    "ℹ️ Open WebUI Chat Bridge is currently OFF.\n"
+                    "Set `OPENWEBUI_URL` (e.g. `http://localhost:3000`) and `OPENWEBUI_API_KEY` "
+                    "(from Open WebUI -> Settings -> Account -> API Keys) in `.env` and restart `./start_telegram.sh` "
+                    "to sync Telegram chats with Open WebUI and unlock Open WebUI tools/RAG/ComfyUI."
+                )
+            active_cid = self._owui_chat_ids.get(chat_id)
+            link = f"{self.owui_bridge.base_url}/c/{active_cid}" if active_cid else "(will create on next message)"
+            return f"✅ Open WebUI Bridge ACTIVE\nServer: {self.owui_bridge.base_url}\nCurrent Thread: {link}"
+
+        if lower == "/new" or lower.startswith("/new "):
+            title = cleaned[4:].strip()
+            self._histories.pop(chat_id, None)
+            self._owui_chat_ids.pop(chat_id, None)
+            if self.owui_bridge.configured:
+                active_model = self._selected_models.get(chat_id, "Bob")
+                created = await self.owui_bridge.create_chat(title or "Telegram Chat", active_model)
+                if created and created.get("id"):
+                    cid = str(created["id"])
+                    self._owui_chat_ids[chat_id] = cid
+                    return f"✨ Started new Open WebUI chat: `{created.get('title', title or 'Telegram Chat')}`\n{self.owui_bridge.base_url}/c/{cid}"
+            return "✨ Started a fresh conversation."
+
+        if lower == "/chats":
+            if not self.owui_bridge.configured:
+                return "⚠️ Open WebUI bridge not configured. Set `OPENWEBUI_API_KEY` in `.env` to browse Open WebUI chats."
+            chats = await self.owui_bridge.list_chats(limit=10)
+            self._last_owui_chats[chat_id] = chats
+            if not chats:
+                return "📭 No Open WebUI chats found yet. Send a message or `/new` to start one."
+            active_cid = self._owui_chat_ids.get(chat_id)
+            lines = ["💬 Recent Open WebUI Chats:"]
+            for idx, c in enumerate(chats, 1):
+                mark = " ✅" if c["id"] == active_cid else ""
+                lines.append(f"  {idx}. {c['title']}{mark}")
+            lines.append("\nAttach with `/chat <number>` or start fresh with `/new`.")
+            return "\n".join(lines)
+
+        if lower == "/chat" or lower.startswith("/chat "):
+            if not self.owui_bridge.configured:
+                return "⚠️ Open WebUI bridge not configured. Set `OPENWEBUI_API_KEY` in `.env`."
+            arg = cleaned[5:].strip()
+            if not arg:
+                active_cid = self._owui_chat_ids.get(chat_id)
+                return f"Current Open WebUI chat: `{active_cid or 'none'}`. Use `/chats` to pick one."
+            chats = self._last_owui_chats.get(chat_id) or await self.owui_bridge.list_chats(limit=15)
+            self._last_owui_chats[chat_id] = chats
+            target_id = arg
+            if arg.isdigit():
+                idx = int(arg) - 1
+                if 0 <= idx < len(chats):
+                    target_id = chats[idx]["id"]
+                else:
+                    return f"⚠️ Chat number {arg} out of range (1–{len(chats)}). Run `/chats`."
+            doc = await self.owui_bridge.get_chat(target_id)
+            if doc is None:
+                return f"⚠️ Could not load Open WebUI chat `{target_id}`."
+            self._owui_chat_ids[chat_id] = str(doc.get("id") or target_id)
+            msgs = extract_messages_from_chat(doc)
+            preview = f"\nLast message: {msgs[-1]['content'][:220]}" if msgs else ""
+            return f"🔗 Attached to Open WebUI chat: `{doc.get('title', target_id)}` ({len(msgs)} msgs){preview}"
 
         if lower == "/models":
             try:
@@ -235,17 +329,42 @@ class BrainTelegramBot:
             "/inspect", "/kb", "/doctor", "/build", "/logs", "/stop",
         )
         forwarded_text = cleaned
+        is_control_bang = False
         for cmd in slash_to_bang:
             if lower == cmd or lower.startswith(cmd + " "):
                 forwarded_text = "!" + cleaned[1:]
+                is_control_bang = True
                 break
+        if forwarded_text.startswith("!"):
+            is_control_bang = True
+
+        selected_model = self._selected_models.get(chat_id, "Bob")
+
+        # Route conversational messages through Open WebUI when OPENWEBUI_API_KEY is configured
+        # so chats sync to Open WebUI's sidebar and invoke Open WebUI Tools/RAG/SearXNG/ComfyUI!
+        if not is_control_bang and self.owui_bridge.configured:
+            try:
+                res = await self.owui_bridge.send_message(
+                    cleaned,
+                    model=selected_model,
+                    chat_id=self._owui_chat_ids.get(chat_id),
+                    title=f"Telegram: {cleaned[:48]}",
+                )
+                if res.get("chat_id"):
+                    self._owui_chat_ids[chat_id] = str(res["chat_id"])
+                for img_url in res.get("image_urls") or []:
+                    img_data = await self.owui_bridge.download_image(img_url)
+                    if img_data:
+                        await self.send_photo(chat_id, img_data[0], content_type=img_data[1])
+                return str(res.get("reply") or "(empty response)")
+            except RuntimeError as e:
+                logger.warning("Open WebUI bridge call failed (%s); falling back to direct br.ai.n API.", e)
 
         history = self._histories.setdefault(chat_id, [])
         history.append({"role": "user", "content": forwarded_text})
         if len(history) > MAX_CHAT_HISTORY:
             history[:] = history[-MAX_CHAT_HISTORY:]
 
-        selected_model = self._selected_models.get(chat_id, "Bob")
         try:
             resp = await self._client.post(
                 f"{self.brain_api_url}/v1/chat/completions",
@@ -339,6 +458,8 @@ class BrainTelegramBot:
         owns = self._external_client is None
         if owns:
             self._client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0))
+            if self.owui_bridge._external_client is None:
+                self.owui_bridge._external_client = self._client
 
         async def _watcher():
             while True:

@@ -12,7 +12,9 @@
   "activationEvents": [
     "workspaceContains:.brain/state.json",
     "onView:brain.auditView",
-    "onCommand:brain.refresh"
+    "onView:brain.chatView",
+    "onCommand:brain.refresh",
+    "onCommand:brain.adoptWorkspace"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -38,6 +40,11 @@
     "views": {
       "brain-cortex": [
         {
+          "id": "brain.chatView",
+          "type": "webview",
+          "name": "Project Chat (Open WebUI Sync)"
+        },
+        {
           "id": "brain.auditView",
           "name": "Component Audit & Verification"
         },
@@ -49,6 +56,7 @@
     },
     "commands": [
       { "command": "brain.refresh", "title": "br.ai.n: Refresh Project State", "icon": "$(refresh)" },
+      { "command": "brain.adoptWorkspace", "title": "br.ai.n: Adopt Current Workspace & Scan Files", "icon": "$(folder-active)" },
       { "command": "brain.generatePlan", "title": "br.ai.n: Generate / Update Action Plan", "icon": "$(sparkle)" },
       { "command": "brain.approveOrResume", "title": "br.ai.n: Approve Checkpoint / Resume Build", "icon": "$(play)" },
       { "command": "brain.pauseBuild", "title": "br.ai.n: Pause Active Build", "icon": "$(debug-pause)" },
@@ -59,8 +67,10 @@
     ],
     "menus": {
       "view/title": [
+        { "command": "brain.adoptWorkspace", "when": "view == brain.auditView", "group": "navigation" },
         { "command": "brain.refresh", "when": "view == brain.auditView", "group": "navigation" },
         { "command": "brain.runTests", "when": "view == brain.auditView", "group": "navigation" },
+        { "command": "brain.generatePlan", "when": "view == brain.stepsView", "group": "navigation" },
         { "command": "brain.approveOrResume", "when": "view == brain.stepsView", "group": "navigation" },
         { "command": "brain.pauseBuild", "when": "view == brain.stepsView", "group": "navigation" },
         { "command": "brain.redirectBuild", "when": "view == brain.stepsView", "group": "navigation" }

@@ -1043,6 +1043,26 @@ async def control_kb_proxy(request: Request, subpath: str = ""):
         return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
 
 
+@app.api_route("/api/v1/control/owui/{subpath:path}", methods=["GET", "POST"])
+async def control_owui_proxy(request: Request, subpath: str):
+    """Proxy Open WebUI synced chat calls from Pi Router to Desktop."""
+    if ".." in subpath.split("/"):
+        return JSONResponse(status_code=400, content={"error": "Invalid path traversal in subpath."})
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    qs = f"?{request.url.query}" if request.url.query else ""
+    url = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/owui/{subpath}{qs}"
+    try:
+        if request.method == "POST":
+            body = await request.json()
+            resp = await http_client.post(url, json=body, timeout=300.0)
+        else:
+            resp = await http_client.get(url, timeout=20.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+
+
 @app.get("/api/v1/control/projects")
 @app.api_route("/api/v1/control/projects/{subpath:path}", methods=["GET", "POST", "PATCH"])
 async def control_projects_proxy(request: Request, subpath: str = ""):

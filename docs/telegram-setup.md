@@ -40,6 +40,11 @@ TELEGRAM_ALLOWED_USER_IDS=123456789
 
 # Point the bot to your local Pi Router (default)
 BRAIN_API_URL=http://localhost:8001
+
+# Optional: Sync Telegram chats with Open WebUI & use Open WebUI Tools/RAG/ComfyUI
+# Generate API key in Open WebUI -> Settings -> Account -> API Keys
+OPENWEBUI_URL=http://localhost:3000
+OPENWEBUI_API_KEY=sk-your-openwebui-key
 ```
 
 Lock file permissions so only your user can read `.env`:
@@ -114,6 +119,10 @@ Send any plain text message to chat with your currently selected model (defaults
 | `/model Qwen4-35B (llama.cpp)` | Switch by exact or partial name (case-insensitive) |
 | `/model Paid: anthropic/claude-sonnet-5-5` | Switch directly to a paid provider model |
 | `/model Bob` | Switch back to Bob auto-routing |
+| `/chats` | List recent Open WebUI sidebar chats |
+| `/chat <number\|id>` | Attach Telegram to an existing Open WebUI chat thread |
+| `/new [title]` | Start a fresh synced Open WebUI chat thread |
+| `/owui` | Check Open WebUI bridge status & link to active thread |
 | `/clear` | Reset your chat conversation history |
 
 ### Host & Hardware Control

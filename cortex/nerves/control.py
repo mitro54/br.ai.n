@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from pathlib import Path
 
+import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -19,6 +21,15 @@ from cortex.cerebellum.telemetry import activity_hub
 from cortex.cerebellum.templates import run_out_of_isolation_tests
 from cortex.hippocampus import kb_ingest, kb_merge, openwebui_sync
 from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
+from cortex.hippocampus.openwebui_chats import (
+    extract_messages_from_chat,
+    openwebui_chat_bridge,
+)
+from cortex.hippocampus.workspace import (
+    get_project_tree,
+    get_symbol_skeleton,
+    resolve_confined_path,
+)
 from cortex.prefrontal.config import get_config, save_config
 from cortex.prefrontal.scanner import scan_hardware_and_models
 from cortex.prefrontal.secrets import (
@@ -26,6 +37,7 @@ from cortex.prefrontal.secrets import (
     clear_env_secret,
     set_env_secret,
 )
+from cortex.prefrontal.state import state as app_state
 from cortex.synapses.catalog import (
     refresh_all_provider_catalogs,
     refresh_provider_catalog,
@@ -265,7 +277,9 @@ async def control_provider_models(provider_name: str):
 
 def _allowed_provider_secret_names() -> set[str]:
     cfg = get_config()
-    return {pcfg.api_key_env for pcfg in cfg.paid_providers.values() if pcfg.api_key_env}
+    names = {pcfg.api_key_env for pcfg in cfg.paid_providers.values() if pcfg.api_key_env}
+    names.add("OPENWEBUI_API_KEY")
+    return names
 
 
 @router.put("/secrets/{env_name}")
@@ -392,8 +406,159 @@ async def control_escalate(request: Request):
 
 @router.get("/projects")
 async def control_list_projects():
-    """List all managed projects under `projects/` with progress & audit summaries."""
+    """List all managed projects under `projects/` (and adopted workspaces) with progress & audit summaries."""
     return JSONResponse(content={"projects": projects.list_projects()})
+
+
+@router.post("/projects/adopt")
+async def control_adopt_workspace(request: Request):
+    """Adopt any existing local repository/workspace into br.ai.n in-place (creates `.brain/state.json`)."""
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+
+    workspace_path = str(body.get("path") or "").strip()
+    if not workspace_path:
+        return JSONResponse(status_code=400, content={"error": "Field 'path' is required."})
+    name = str(body.get("name") or "").strip() or None
+    goal = str(body.get("goal") or "").strip()
+
+    try:
+        st = projects.adopt_workspace_project(workspace_path, name=name, goal=goal)
+        return JSONResponse(content=st.model_dump())
+    except FileNotFoundError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+    except PermissionError as e:
+        return JSONResponse(status_code=403, content={"error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.get("/owui/status")
+async def control_owui_status():
+    """Report whether Open WebUI Chat Bridge is configured (never exposes API key)."""
+    return JSONResponse(content={
+        "configured": openwebui_chat_bridge.configured,
+        "openwebui_url": openwebui_chat_bridge.base_url,
+    })
+
+
+@router.get("/owui/chats")
+async def control_owui_list_chats(limit: int = 15):
+    """List recent Open WebUI sidebar chats (for Telegram & VS Code chat sync)."""
+    if not openwebui_chat_bridge.configured:
+        return JSONResponse(content={"configured": False, "openwebui_url": openwebui_chat_bridge.base_url, "chats": []})
+    chats = await openwebui_chat_bridge.list_chats(limit=max(1, min(limit, 50)))
+    return JSONResponse(content={"configured": True, "openwebui_url": openwebui_chat_bridge.base_url, "chats": chats})
+
+
+@router.get("/owui/chats/{chat_id}")
+async def control_owui_get_chat(chat_id: str):
+    """Fetch ordered messages from a synced Open WebUI chat thread."""
+    if not openwebui_chat_bridge.configured:
+        return JSONResponse(status_code=400, content={"error": "Open WebUI bridge not configured."})
+    doc = await openwebui_chat_bridge.get_chat(chat_id)
+    if doc is None:
+        return JSONResponse(status_code=404, content={"error": f"Chat '{chat_id}' not found."})
+    return JSONResponse(content={
+        "id": str(doc.get("id") or chat_id),
+        "title": str(doc.get("title") or "Untitled Chat"),
+        "messages": extract_messages_from_chat(doc),
+        "openwebui_url": f"{openwebui_chat_bridge.base_url}/c/{chat_id}",
+    })
+
+
+@router.post("/owui/chat")
+async def control_owui_send_chat(request: Request):
+    """Send a project-aware chat message synced to Open WebUI (with direct local fallback if OWUI key unset)."""
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+
+    message = str(body.get("message") or "").strip()
+    if not message:
+        return JSONResponse(status_code=400, content={"error": "Field 'message' is required."})
+
+    model = str(body.get("model") or "Bob").strip() or "Bob"
+    chat_id = str(body.get("chat_id") or "").strip() or None
+    title = str(body.get("title") or "").strip() or None
+    workspace_path = str(body.get("workspace_path") or "").strip()
+    active_file = str(body.get("active_file") or "").strip()
+    prior_history = body.get("history") if isinstance(body.get("history"), list) else []
+
+    system_context = ""
+    if workspace_path:
+        ws = Path(workspace_path).expanduser().resolve()
+        if ws.is_dir():
+            tree = get_project_tree(str(ws))[:3000]
+            skeleton = get_symbol_skeleton(str(ws))[:3000]
+            parts = [
+                f"You are discussing local project `{ws.name}` (`{ws}`).",
+                f"File tree:\n{tree}",
+                f"Symbol skeleton:\n{skeleton}",
+            ]
+            if active_file:
+                confined = resolve_confined_path(str(ws), active_file)
+                if confined and Path(confined).is_file():
+                    try:
+                        snippet = Path(confined).read_text(encoding="utf-8", errors="replace")[:4000]
+                        parts.append(f"Currently open file `{active_file}`:\n```\n{snippet}\n```")
+                    except OSError:
+                        pass
+            system_context = "\n\n".join(parts)
+            if not title:
+                title = f"VS Code: {ws.name}"
+
+    if openwebui_chat_bridge.configured:
+        try:
+            res = await openwebui_chat_bridge.send_message(
+                message,
+                model=model,
+                chat_id=chat_id,
+                title=title,
+                system_context=system_context or None,
+            )
+            return JSONResponse(content={"synced_openwebui": True, **res})
+        except RuntimeError as e:
+            return JSONResponse(status_code=502, content={"error": str(e)})
+
+    msgs: list[dict[str, object]] = []
+    if system_context:
+        msgs.append({"role": "system", "content": system_context})
+    for h in prior_history[-16:]:
+        if isinstance(h, dict) and h.get("role") in ("user", "assistant"):
+            msgs.append({"role": h["role"], "content": str(h.get("content") or "")})
+    msgs.append({"role": "user", "content": message})
+
+    cfg = get_config()
+    local_url = f"http://127.0.0.1:{cfg.node.port}/v1/chat/completions"
+    client = app_state.http_client
+    owns = False
+    if client is None:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=10.0))
+        owns = True
+    try:
+        resp = await client.post(local_url, json={"model": model, "messages": msgs, "stream": False}, timeout=300.0)
+        if resp.status_code != 200:
+            return JSONResponse(status_code=resp.status_code, content={"error": resp.text[:300]})
+        data = resp.json()
+        reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "") or "(empty response)"
+        return JSONResponse(content={
+            "synced_openwebui": False,
+            "chat_id": chat_id or "",
+            "title": title or "Local Chat",
+            "model": model,
+            "reply": reply,
+            "image_urls": [],
+            "openwebui_url": "",
+        })
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=502, content={"error": f"Chat request failed: {e}"})
+    finally:
+        if owns:
+            await client.aclose()
 
 
 @router.get("/projects/{name}/state")
