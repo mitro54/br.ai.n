@@ -21,7 +21,7 @@ from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
 from cortex.prefrontal.config import get_config, save_config
 from cortex.prefrontal.scanner import scan_hardware_and_models
 from cortex.prefrontal.secrets import assert_no_inline_secrets
-from cortex.synapses.paid import spend_tracker
+from cortex.synapses.paid import PaidProviderError, fetch_provider_models, spend_tracker
 from cortex.synapses.registry import (
     discover_local_ggufs,
     discover_ollama_models,
@@ -192,23 +192,56 @@ async def control_hardware_scan():
     return JSONResponse(content=report)
 
 
+async def _collect_local_model_names() -> list[str]:
+    """Gather all selectable local models (presets, installed Ollama tags, local GGUFs)."""
+    registry = load_models_registry()
+    names: list[str] = []
+    seen: set[str] = set()
+    for pname in registry.get("presets", {}):
+        if pname.lower() not in seen:
+            seen.add(pname.lower())
+            names.append(pname)
+    for om in await discover_ollama_models(registry):
+        n = om.get("name", "")
+        if n and n.lower() not in seen:
+            seen.add(n.lower())
+            names.append(n)
+    for gl in discover_local_ggufs(registry):
+        if gl.lower() not in seen:
+            seen.add(gl.lower())
+            names.append(gl)
+    return names
+
+
 @router.get("/routing")
 async def control_get_routing():
-    """Return subsystem routing policy matrix (`local_only` / `auto_escalate` / `paid_only`) and paid providers."""
-    return JSONResponse(content=get_routing_matrix_snapshot())
+    """Return subsystem routing policy matrix, per-subsystem model selections, local & paid catalogs."""
+    local_models = await _collect_local_model_names()
+    return JSONResponse(content=get_routing_matrix_snapshot(local_models=local_models))
 
 
 @router.patch("/routing")
 async def control_patch_routing(request: Request):
-    """Update routing policy tiers or paid provider toggles in `brain.toml` (secrets stay in `.env`)."""
+    """Update routing policy tiers, per-subsystem models, or paid provider settings in `brain.toml`."""
     try:
         updates = await request.json()
         if not isinstance(updates, dict):
             return JSONResponse(status_code=400, content={"error": "Expected JSON object."})
-        updated = update_routing_settings(updates)
-        return JSONResponse(content=updated)
+        update_routing_settings(updates)
+        local_models = await _collect_local_model_names()
+        return JSONResponse(content=get_routing_matrix_snapshot(local_models=local_models))
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.get("/providers/{provider_name}/models")
+async def control_provider_models(provider_name: str):
+    """Fetch live model list from a paid provider API (or return curated fallback list)."""
+    try:
+        data = await fetch_provider_models(provider_name)
+        return JSONResponse(content=data)
+    except PaidProviderError as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
 
 
 @router.get("/spend")

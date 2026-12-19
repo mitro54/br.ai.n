@@ -65,6 +65,10 @@ echo "────────────────────────�
 echo "✅ Router Node is live."
 echo ""
 echo "   Open WebUI:  http://${PI_IP}:3000"
+echo "   Dashboard:   http://${PI_IP}:8001/dashboard"
 echo "   Router API:  http://${PI_IP}:8001"
 echo "   Health:      http://${PI_IP}:8001/health"
+if [ -f ".env" ] && grep -q "^TELEGRAM_BOT_TOKEN=.\+" .env 2>/dev/null; then
+    echo "   Telegram:    Run ./start_telegram.sh to start the Telegram bot"
+fi
 echo "──────────────────────────────────────────"

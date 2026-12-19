@@ -1,7 +1,7 @@
-import { Cloud, Cpu, KeyRound, ShieldAlert } from 'lucide-react'
+import { Cloud, Cpu, KeyRound, RefreshCw, ShieldAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { cortexApi } from '../api/client'
-import type { RoutingSnapshot, RoutingTier } from '../types/cortex'
+import type { PaidProviderInfo, RoutingSnapshot, RoutingTier, SubsystemModelOverride } from '../types/cortex'
 
 interface Props {
   onToast: (msg: string) => void
@@ -13,15 +13,38 @@ const TIERS: Array<{ id: RoutingTier; label: string; color: string }> = [
   { id: 'paid_only', label: 'Paid Only', color: 'bg-violet-600 text-white' },
 ]
 
+const SUBSYSTEM_HINTS: Record<string, string> = {
+  chat_general: 'Everyday conversation & Q&A',
+  chat_coding: 'Code chat, debugging & repo Q&A',
+  chat_vision: 'Image & screenshot analysis',
+  triage: 'Fast complexity & routing classifier',
+  builder_architect: 'Action Plan & architecture design',
+  builder_engineer: 'Step-by-step build execution',
+  builder_coder: 'Bulk code generation & edits',
+  builder_test_engineer: 'Test writing & verification',
+  builder_safety: 'Security & safety auditing',
+  builder_unblocker: 'Hard blocker & bug escalation',
+  kb_ingestion: 'Knowledge Base summarization',
+}
+
 export function RoutingMatrix({ onToast }: Props) {
   const [routing, setRouting] = useState<RoutingSnapshot | null>(null)
   const [todayUsd, setTodayUsd] = useState(0)
+  const [refreshingProvider, setRefreshingProvider] = useState<string | null>(null)
+  const [liveModels, setLiveModels] = useState<Record<string, string[]>>({})
+  const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({})
+  const [customModelDrafts, setCustomModelDrafts] = useState<Record<string, string>>({})
 
   const load = async () => {
     try {
       const [r, s] = await Promise.all([cortexApi.getRouting(), cortexApi.getSpend()])
       setRouting(r)
       setTodayUsd(s.total_today_usd)
+      const drafts: Record<string, string> = {}
+      for (const p of r.paid_providers) {
+        drafts[p.name] = String(p.daily_budget_usd)
+      }
+      setBudgetDrafts(drafts)
     } catch (e) {
       onToast(`Routing load error: ${(e as Error).message}`)
     }
@@ -31,111 +54,397 @@ export function RoutingMatrix({ onToast }: Props) {
     void load()
   }, [])
 
-  const setPolicy = async (subsystem: string, tier: RoutingTier) => {
+  const patchAndSync = async (payload: Record<string, unknown>, message: string) => {
     try {
-      const updated = await cortexApi.patchRouting({ policies: { [subsystem]: tier } })
+      const updated = await cortexApi.patchRouting(payload)
       setRouting(updated)
-      onToast(`Updated ${subsystem} -> ${tier}`)
+      onToast(message)
     } catch (e) {
       onToast(`Error: ${(e as Error).message}`)
     }
   }
 
+  const setPolicy = async (subsystem: string, tier: RoutingTier) => {
+    await patchAndSync({ policies: { [subsystem]: tier } }, `Updated ${subsystem} -> ${tier}`)
+  }
+
+  const setSubsystemModel = async (subsystem: string, patch: Partial<SubsystemModelOverride>) => {
+    await patchAndSync(
+      { subsystem_models: { [subsystem]: patch } },
+      `Saved model selection for ${subsystem}`,
+    )
+  }
+
   const toggleProvider = async (name: string, enabled: boolean) => {
-    try {
-      const updated = await cortexApi.patchRouting({ paid_providers: { [name]: { enabled } } })
-      setRouting(updated)
-      onToast(`${name} ${enabled ? 'enabled' : 'disabled'}`)
-    } catch (e) {
-      onToast(`Error: ${(e as Error).message}`)
+    await patchAndSync(
+      { paid_providers: { [name]: { enabled } } },
+      `${name} ${enabled ? 'enabled' : 'disabled'}`,
+    )
+  }
+
+  const setProviderDefaultModel = async (name: string, model: string) => {
+    const trimmed = model.trim()
+    if (!trimmed) return
+    const existing = getProviderModels(name)
+    const nextList = existing.includes(trimmed) ? existing : [trimmed, ...existing]
+    await patchAndSync(
+      {
+        paid_providers: {
+          [name]: { default_model: trimmed, available_models: nextList },
+        },
+      },
+      `${name} default model -> ${trimmed}`,
+    )
+  }
+
+  const saveProviderBudget = async (name: string) => {
+    const val = Number.parseFloat(budgetDrafts[name] ?? '')
+    if (Number.isNaN(val) || val < 0) {
+      onToast('Budget must be a non-negative number')
+      return
     }
+    await patchAndSync(
+      { paid_providers: { [name]: { daily_budget_usd: val } } },
+      `${name} daily budget -> $${val.toFixed(2)}`,
+    )
+  }
+
+  const refreshProviderModels = async (providerName: string) => {
+    setRefreshingProvider(providerName)
+    try {
+      const res = await cortexApi.fetchProviderModels(providerName)
+      setLiveModels((prev) => ({ ...prev, [providerName]: res.models }))
+      if (res.source === 'live_api' && res.models.length > 0) {
+        await patchAndSync(
+          { paid_providers: { [providerName]: { available_models: res.models } } },
+          `Loaded ${res.models.length} live models from ${providerName}`,
+        )
+      } else {
+        onToast(
+          res.note
+            ? `${providerName}: using curated catalog (${res.note})`
+            : `${providerName}: ${res.models.length} curated models loaded`,
+        )
+      }
+    } catch (e) {
+      onToast(`Model refresh error: ${(e as Error).message}`)
+    } finally {
+      setRefreshingProvider(null)
+    }
+  }
+
+  const getProvider = (name: string): PaidProviderInfo | undefined =>
+    routing?.paid_providers.find((p) => p.name === name)
+
+  const getProviderModels = (name: string): string[] => {
+    const p = getProvider(name)
+    const merged = new Set<string>([
+      ...(liveModels[name] ?? []),
+      ...(p?.available_models ?? []),
+      ...(p?.default_model ? [p.default_model] : []),
+    ])
+    return Array.from(merged).filter(Boolean)
   }
 
   if (!routing) return <div className="text-sm text-slate-400">Loading routing policy matrix...</div>
 
   return (
-    <div className="grid gap-6 lg:grid-cols-5">
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-3">
-        <div className="mb-4 flex items-center justify-between">
+    <div className="grid gap-6 xl:grid-cols-12">
+      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 xl:col-span-7">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-              <Cpu className="h-4 w-4 text-cyan-400" /> Subsystem Routing Policy
+              <Cpu className="h-4 w-4 text-cyan-400" /> Subsystem Routing Policy &amp; Models
             </h2>
             <p className="text-xs text-slate-400">
-              Choose which parts of br.ai.n stay strictly local, auto-escalate on blockers, or run on paid frontier models.
+              Assign a policy tier plus specific local &amp; paid models per subsystem. Leave blank to inherit defaults.
             </p>
           </div>
-          <div className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-right">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">Today Spend</div>
-            <div className="font-mono text-sm font-semibold text-cyan-300">${todayUsd.toFixed(4)}</div>
+          <div className="flex items-center gap-2">
+            <label className="flex flex-col rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-[10px] text-slate-400">
+              <span className="uppercase tracking-wider">Default Paid</span>
+              <select
+                value={routing.default_paid_provider}
+                onChange={(e) =>
+                  void patchAndSync(
+                    { default_paid_provider: e.target.value },
+                    `Default paid provider -> ${e.target.value}`,
+                  )
+                }
+                className="bg-transparent font-mono text-xs text-violet-300 focus:outline-none"
+              >
+                {routing.paid_providers.map((p) => (
+                  <option key={p.name} value={p.name} className="bg-slate-900 text-slate-100">
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-right">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">Today Spend</div>
+              <div className="font-mono text-sm font-semibold text-cyan-300">${todayUsd.toFixed(4)}</div>
+            </div>
           </div>
         </div>
 
         <div className="divide-y divide-slate-800/80">
-          {Object.entries(routing.policies).map(([sub, currentTier]) => (
-            <div key={sub} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-              <span className="font-mono text-xs text-slate-200">{sub}</span>
-              <div className="flex rounded-lg bg-slate-950 p-0.5 ring-1 ring-slate-800">
-                {TIERS.map((t) => (
-                  <button
-                    key={t.id}
-                    onClick={() => void setPolicy(sub, t.id)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                      currentTier === t.id ? t.color : 'text-slate-400 hover:text-slate-200'
+          {Object.entries(routing.policies).map(([sub, currentTier]) => {
+            const override: SubsystemModelOverride = routing.subsystem_models?.[sub] ?? {
+              local_model: '',
+              paid_provider: '',
+              paid_model: '',
+            }
+            const effectiveProviderName = override.paid_provider || routing.default_paid_provider
+            const providerInfo = getProvider(effectiveProviderName)
+            const providerModelList = getProviderModels(effectiveProviderName)
+            const localChoices = Array.from(
+              new Set([
+                ...routing.local_models,
+                ...(override.local_model ? [override.local_model] : []),
+              ]),
+            )
+            const paidChoices = Array.from(
+              new Set([
+                ...providerModelList,
+                ...(override.paid_model ? [override.paid_model] : []),
+              ]),
+            )
+
+            return (
+              <div key={sub} className="space-y-2 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-mono text-xs font-semibold text-slate-100">{sub}</span>
+                    {SUBSYSTEM_HINTS[sub] && (
+                      <span className="ml-2 text-[11px] text-slate-500">{SUBSYSTEM_HINTS[sub]}</span>
+                    )}
+                  </div>
+                  <div className="flex rounded-lg bg-slate-950 p-0.5 ring-1 ring-slate-800">
+                    {TIERS.map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={() => void setPolicy(sub, t.id)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                          currentTier === t.id ? t.color : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {/* Local model selector */}
+                  <label
+                    className={`flex flex-col gap-0.5 text-[10px] ${
+                      currentTier === 'paid_only' ? 'opacity-40' : 'text-slate-400'
                     }`}
                   >
-                    {t.label}
-                  </button>
-                ))}
+                    <span className="uppercase tracking-wider">Local Model</span>
+                    <select
+                      value={override.local_model}
+                      onChange={(e) => void setSubsystemModel(sub, { local_model: e.target.value })}
+                      className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-emerald-200 focus:border-cyan-500 focus:outline-none"
+                    >
+                      <option value="">
+                        Default ({sub === 'triage' ? routing.router_model : routing.default_local_expert})
+                      </option>
+                      {localChoices.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {/* Paid provider selector */}
+                  <label
+                    className={`flex flex-col gap-0.5 text-[10px] ${
+                      currentTier === 'local_only' ? 'opacity-40' : 'text-slate-400'
+                    }`}
+                  >
+                    <span className="uppercase tracking-wider">Paid Provider</span>
+                    <select
+                      value={override.paid_provider}
+                      onChange={(e) =>
+                        void setSubsystemModel(sub, {
+                          paid_provider: e.target.value,
+                          paid_model: '',
+                        })
+                      }
+                      className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-violet-200 focus:border-cyan-500 focus:outline-none"
+                    >
+                      <option value="">Default ({routing.default_paid_provider})</option>
+                      {routing.paid_providers.map((p) => (
+                        <option key={p.name} value={p.name}>
+                          {p.name} {p.ready ? '●' : p.secret_configured ? '(off)' : '(no key)'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {/* Paid model selector */}
+                  <label
+                    className={`flex flex-col gap-0.5 text-[10px] ${
+                      currentTier === 'local_only' ? 'opacity-40' : 'text-slate-400'
+                    }`}
+                  >
+                    <span className="uppercase tracking-wider">Paid Model</span>
+                    <select
+                      value={override.paid_model}
+                      onChange={(e) => void setSubsystemModel(sub, { paid_model: e.target.value })}
+                      className="rounded-md border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-cyan-200 focus:border-cyan-500 focus:outline-none"
+                    >
+                      <option value="">
+                        Default ({providerInfo?.default_model ?? 'provider default'})
+                      </option>
+                      {paidChoices.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-2">
+      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 xl:col-span-5">
         <h2 className="mb-1 flex items-center gap-2 text-base font-semibold text-white">
-          <Cloud className="h-4 w-4 text-violet-400" /> Paid Providers
+          <Cloud className="h-4 w-4 text-violet-400" /> Paid Providers &amp; Model Catalogs
         </h2>
         <p className="mb-4 flex items-center gap-1.5 text-xs text-slate-400">
           <ShieldAlert className="h-3.5 w-3.5 text-emerald-400" />
-          All API keys stay exclusively in <code className="text-slate-300">.env</code>.
+          All API keys stay exclusively in <code className="text-slate-300">.env</code>. Click refresh to pull live models.
         </p>
 
-        <div className="space-y-2.5">
-          {routing.paid_providers.map((p) => (
-            <div
-              key={p.name}
-              className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium capitalize text-white">{p.name}</span>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
-                      p.secret_configured
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-slate-800 text-slate-400'
-                    }`}
-                  >
-                    <KeyRound className="h-2.5 w-2.5" />
-                    {p.secret_configured ? p.api_key_env : `Set ${p.api_key_env}`}
+        <div className="space-y-3">
+          {routing.paid_providers.map((p) => {
+            const models = getProviderModels(p.name)
+            const customDraft = customModelDrafts[p.name] ?? ''
+            return (
+              <div
+                key={p.name}
+                className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/70 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold capitalize text-white">{p.name}</span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+                        p.secret_configured
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <KeyRound className="h-2.5 w-2.5" />
+                      {p.secret_configured ? p.api_key_env : `Set ${p.api_key_env}`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => void refreshProviderModels(p.name)}
+                      disabled={refreshingProvider === p.name}
+                      title="Fetch live models from provider API"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${refreshingProvider === p.name ? 'animate-spin' : ''}`}
+                      />
+                      Sync
+                    </button>
+                    <button
+                      onClick={() => void toggleProvider(p.name, !p.enabled)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                        p.enabled
+                          ? 'bg-cyan-600 text-white'
+                          : 'border border-slate-700 bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {p.enabled ? 'Enabled' : 'Off'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Default model selector */}
+                <div className="grid gap-2 sm:grid-cols-12">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-slate-400 sm:col-span-8">
+                    <span className="uppercase tracking-wider">Default Model</span>
+                    <select
+                      value={p.default_model}
+                      onChange={(e) => void setProviderDefaultModel(p.name, e.target.value)}
+                      className="rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 focus:border-cyan-500 focus:outline-none"
+                    >
+                      {models.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-0.5 text-[10px] text-slate-400 sm:col-span-4">
+                    <span className="uppercase tracking-wider">Daily Cap ($)</span>
+                    <div className="flex gap-1">
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        value={budgetDrafts[p.name] ?? String(p.daily_budget_usd)}
+                        onChange={(e) =>
+                          setBudgetDrafts((prev) => ({ ...prev, [p.name]: e.target.value }))
+                        }
+                        onBlur={() => {
+                          if (Number.parseFloat(budgetDrafts[p.name] ?? '') !== p.daily_budget_usd) {
+                            void saveProviderBudget(p.name)
+                          }
+                        }}
+                        className="w-full rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 focus:border-cyan-500 focus:outline-none"
+                      />
+                    </div>
+                  </label>
+                </div>
+
+                {/* Custom model ID input + spend footer */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-1 items-center gap-1">
+                    <input
+                      value={customDraft}
+                      onChange={(e) =>
+                        setCustomModelDrafts((prev) => ({ ...prev, [p.name]: e.target.value }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && customDraft.trim()) {
+                          void setProviderDefaultModel(p.name, customDraft)
+                          setCustomModelDrafts((prev) => ({ ...prev, [p.name]: '' }))
+                        }
+                      }}
+                      placeholder="Custom model ID..."
+                      className="w-full max-w-[220px] rounded border border-slate-800/80 bg-slate-900/80 px-2 py-0.5 font-mono text-[11px] text-slate-300 placeholder:text-slate-600 focus:border-cyan-500 focus:outline-none"
+                    />
+                    {customDraft.trim() && (
+                      <button
+                        onClick={() => {
+                          void setProviderDefaultModel(p.name, customDraft)
+                          setCustomModelDrafts((prev) => ({ ...prev, [p.name]: '' }))
+                        }}
+                        className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-cyan-300 hover:bg-slate-700"
+                      >
+                        Use
+                      </button>
+                    )}
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-500">
+                    ${p.today_usd.toFixed(3)} / ${p.daily_budget_usd.toFixed(2)} today
                   </span>
                 </div>
-                <div className="truncate font-mono text-[11px] text-slate-400">
-                  {p.default_model} · ${p.today_usd.toFixed(3)} / ${p.daily_budget_usd.toFixed(2)}
-                </div>
               </div>
-              <button
-                onClick={() => void toggleProvider(p.name, !p.enabled)}
-                className={`ml-2 shrink-0 rounded-md px-2.5 py-1 text-xs font-medium ${
-                  p.enabled ? 'bg-cyan-600 text-white' : 'border border-slate-700 bg-slate-900 text-slate-400'
-                }`}
-              >
-                {p.enabled ? 'Enabled' : 'Off'}
-              </button>
-            </div>
-          ))}
+            )
+          })}
         </div>
       </section>
     </div>

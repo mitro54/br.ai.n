@@ -37,6 +37,7 @@ export interface PaidProviderInfo {
   base_url: string
   api_key_env: string
   default_model: string
+  available_models: string[]
   enabled: boolean
   secret_configured: boolean
   ready: boolean
@@ -44,11 +45,21 @@ export interface PaidProviderInfo {
   today_usd: number
 }
 
+export interface SubsystemModelOverride {
+  local_model: string
+  paid_provider: string
+  paid_model: string
+}
+
 export interface RoutingSnapshot {
   default_paid_provider: string
   complexity_threshold: number
   max_local_retries_before_escalate: number
   policies: Record<string, RoutingTier>
+  subsystem_models: Record<string, SubsystemModelOverride>
+  local_models: string[]
+  default_local_expert: string
+  router_model: string
   valid_tiers: RoutingTier[]
   paid_providers: PaidProviderInfo[]
 }

@@ -131,8 +131,17 @@ class PaidProviderConfig(BaseModel):
     base_url: str
     api_key_env: str
     default_model: str = ""
+    available_models: list[str] = Field(default_factory=list)
     enabled: bool = False
     daily_budget_usd: float = 5.0
+
+
+class SubsystemModelConfig(BaseModel):
+    """Optional per-subsystem model overrides for local and paid execution."""
+
+    local_model: str = ""      # Empty = use default local expert/router
+    paid_provider: str = ""    # Empty = use routing.default_paid_provider
+    paid_model: str = ""       # Empty = use provider's default_model
 
 
 class RoutingPolicyConfig(BaseModel):
@@ -158,6 +167,7 @@ class RoutingConfig(BaseModel):
     max_local_retries_before_escalate: int = 2
     default_paid_provider: str = "openrouter"
     policies: RoutingPolicyConfig = Field(default_factory=RoutingPolicyConfig)
+    subsystem_models: dict[str, SubsystemModelConfig] = Field(default_factory=dict)
 
 
 class BuilderConfig(BaseModel):
@@ -196,27 +206,50 @@ class BrainConfig(BaseModel):
 
 
 def _default_paid_providers() -> dict[str, PaidProviderConfig]:
-    """Built-in paid provider templates covering aggregators, US labs, and Chinese labs."""
+    """Built-in paid provider templates with current 2026 model catalogs (live-refreshable via API)."""
     return {
         "openrouter": PaidProviderConfig(
             kind="openrouter",
             base_url="https://openrouter.ai/api/v1",
             api_key_env="OPENROUTER_API_KEY",
-            default_model="anthropic/claude-sonnet-4",
+            default_model="anthropic/claude-sonnet-4.6",
+            available_models=[
+                "anthropic/claude-opus-4.6",
+                "anthropic/claude-sonnet-4.6",
+                "openai/gpt-5.4",
+                "openai/gpt-5.4-mini",
+                "google/gemini-2.5-pro",
+                "deepseek/deepseek-r1",
+                "qwen/qwen3-coder",
+                "moonshotai/kimi-k2.5",
+                "z-ai/glm-4.7",
+            ],
             enabled=False,
         ),
         "anthropic": PaidProviderConfig(
             kind="anthropic",
             base_url="https://api.anthropic.com/v1",
             api_key_env="ANTHROPIC_API_KEY",
-            default_model="claude-sonnet-4-20250514",
+            default_model="claude-sonnet-4-6",
+            available_models=[
+                "claude-opus-4-6",
+                "claude-sonnet-4-6",
+                "claude-haiku-4-5",
+            ],
             enabled=False,
         ),
         "openai": PaidProviderConfig(
             kind="openai_compat",
             base_url="https://api.openai.com/v1",
             api_key_env="OPENAI_API_KEY",
-            default_model="gpt-4.1",
+            default_model="gpt-5.4",
+            available_models=[
+                "gpt-5.4",
+                "gpt-5.4-mini",
+                "gpt-5.3-codex",
+                "o3",
+                "o4-mini",
+            ],
             enabled=False,
         ),
         "gemini": PaidProviderConfig(
@@ -224,6 +257,11 @@ def _default_paid_providers() -> dict[str, PaidProviderConfig]:
             base_url="https://generativelanguage.googleapis.com/v1beta/openai",
             api_key_env="GEMINI_API_KEY",
             default_model="gemini-2.5-pro",
+            available_models=[
+                "gemini-2.5-pro",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite",
+            ],
             enabled=False,
         ),
         "deepseek": PaidProviderConfig(
@@ -231,6 +269,10 @@ def _default_paid_providers() -> dict[str, PaidProviderConfig]:
             base_url="https://api.deepseek.com/v1",
             api_key_env="DEEPSEEK_API_KEY",
             default_model="deepseek-reasoner",
+            available_models=[
+                "deepseek-reasoner",
+                "deepseek-chat",
+            ],
             enabled=False,
         ),
         "dashscope": PaidProviderConfig(
@@ -238,20 +280,36 @@ def _default_paid_providers() -> dict[str, PaidProviderConfig]:
             base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
             api_key_env="DASHSCOPE_API_KEY",
             default_model="qwen3-coder-plus",
+            available_models=[
+                "qwen3-coder-plus",
+                "qwen3-max",
+                "qwen3.5-plus",
+                "qwq-plus",
+            ],
             enabled=False,
         ),
         "moonshot": PaidProviderConfig(
             kind="openai_compat",
             base_url="https://api.moonshot.ai/v1",
             api_key_env="MOONSHOT_API_KEY",
-            default_model="kimi-k2-0711-preview",
+            default_model="kimi-k2.5",
+            available_models=[
+                "kimi-k2.5",
+                "kimi-k2-thinking",
+                "kimi-k2-turbo-preview",
+            ],
             enabled=False,
         ),
         "zhipu": PaidProviderConfig(
             kind="openai_compat",
             base_url="https://api.z.ai/api/paas/v4",
             api_key_env="ZHIPU_API_KEY",
-            default_model="glm-4.5",
+            default_model="glm-4.7",
+            available_models=[
+                "glm-4.7",
+                "glm-4.7-flash",
+                "glm-4.5-air",
+            ],
             enabled=False,
         ),
     }

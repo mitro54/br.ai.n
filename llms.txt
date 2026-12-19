@@ -48,6 +48,7 @@
 - `POST /api/v1/control/projects/{name}/resume`
 - `GET /api/v1/control/projects/{name}/state`
 - `POST /api/v1/control/projects/{name}/test`
+- `GET /api/v1/control/providers/{provider_name}/models`
 - `GET, PATCH /api/v1/control/routing`
 - `GET /api/v1/control/spend`
 - `GET /api/v1/control/status`

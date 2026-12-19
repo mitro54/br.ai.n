@@ -197,15 +197,101 @@ async def test_dropdown_paid_resolution_and_routes():
         assert router._classify_request([{"role": "user", "content": cmd}]) == "desktop"
 
     paths = set(orchestrator.app.openapi()["paths"].keys())
-    for expected in ("/api/v1/control/routing", "/api/v1/control/spend", "/api/v1/control/escalate"):
+    for expected in (
+        "/api/v1/control/routing",
+        "/api/v1/control/spend",
+        "/api/v1/control/escalate",
+        "/api/v1/control/providers/{provider_name}/models",
+    ):
         assert expected in paths, f"Missing Phase 2 route: {expected}"
     print("test_dropdown_paid_resolution_and_routes passed!")
+
+
+async def test_subsystem_model_overrides_and_live_catalog():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "brain.toml"
+        cfg = BrainConfig()
+        save_config(cfg, config_path=cfg_path)
+
+        orig_cfg_env = os.environ.get("BRAIN_CONFIG_PATH")
+        orig_anth = os.environ.get("ANTHROPIC_API_KEY")
+        orig_oa = os.environ.get("OPENAI_API_KEY")
+        os.environ["BRAIN_CONFIG_PATH"] = str(cfg_path)
+        os.environ["ANTHROPIC_API_KEY"] = "sk-ant-testkey1234567890abcdef"
+        os.environ.pop("OPENAI_API_KEY", None)
+        invalidate_config_cache()
+
+        try:
+            snap = update_routing_settings(
+                {
+                    "policies": {
+                        "builder_architect": "paid_only",
+                        "chat_coding": "local_only",
+                    },
+                    "subsystem_models": {
+                        "builder_architect": {
+                            "paid_provider": "anthropic",
+                            "paid_model": "claude-opus-4-6",
+                        },
+                        "chat_coding": {
+                            "local_model": "Qwen4-35B (llama.cpp)",
+                        },
+                    },
+                    "paid_providers": {
+                        "anthropic": {"enabled": True, "default_model": "claude-sonnet-4-6"},
+                    },
+                },
+                config_path=cfg_path,
+            )
+            assert snap["subsystem_models"]["builder_architect"]["paid_model"] == "claude-opus-4-6"
+            assert snap["subsystem_models"]["chat_coding"]["local_model"] == "Qwen4-35B (llama.cpp)"
+
+            d_arch = resolve_route("builder_architect")
+            assert d_arch.target == "paid"
+            assert d_arch.provider_name == "anthropic"
+            assert d_arch.model == "claude-opus-4-6"
+
+            d_code = resolve_route("chat_coding")
+            assert d_code.target == "local"
+            assert d_code.model == "Qwen4-35B (llama.cpp)"
+
+            # Fallback catalog when API key is missing
+            fallback_res = await paid.fetch_provider_models("openai")
+            assert fallback_res["source"] == "configured_fallback"
+            assert "gpt-5.4" in fallback_res["models"]
+
+            # Live API parsing when key is present
+            live_resp = MagicMock(status_code=200)
+            live_resp.json.return_value = {
+                "data": [{"id": "claude-opus-4-6"}, {"id": "claude-sonnet-4-6"}]
+            }
+            mock_client = MagicMock()
+            mock_client.get = AsyncMock(return_value=live_resp)
+            orchestrator.http_client = mock_client
+
+            live_res = await paid.fetch_provider_models("anthropic")
+            assert live_res["source"] == "live_api"
+            assert "claude-opus-4-6" in live_res["models"]
+        finally:
+            if orig_cfg_env is None:
+                os.environ.pop("BRAIN_CONFIG_PATH", None)
+            else:
+                os.environ["BRAIN_CONFIG_PATH"] = orig_cfg_env
+            if orig_anth is None:
+                os.environ.pop("ANTHROPIC_API_KEY", None)
+            else:
+                os.environ["ANTHROPIC_API_KEY"] = orig_anth
+            if orig_oa is not None:
+                os.environ["OPENAI_API_KEY"] = orig_oa
+            invalidate_config_cache()
+    print("test_subsystem_model_overrides_and_live_catalog passed!")
 
 
 async def main():
     await test_paid_adapters_openai_compat_and_anthropic_plus_budget()
     await test_routing_policy_matrix_and_escalation()
     await test_dropdown_paid_resolution_and_routes()
+    await test_subsystem_model_overrides_and_live_catalog()
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 # Load environment from .env file if python-dotenv is available
@@ -131,6 +131,41 @@ app = FastAPI(title="Bob: Router Node (Raspberry Pi)", lifespan=lifespan)
 _DASHBOARD_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard", "dist")
 if os.path.isdir(_DASHBOARD_DIST):
     app.mount("/dashboard", StaticFiles(directory=_DASHBOARD_DIST, html=True), name="dashboard")
+else:
+    @app.get("/dashboard")
+    @app.get("/dashboard/{subpath:path}")
+    async def dashboard_desktop_fallback(subpath: str = ""):
+        """If dashboard/dist is not built on the Pi, proxy /dashboard transparently from Desktop."""
+        if ".." in subpath.split("/"):
+            return JSONResponse(status_code=400, content={"error": "Invalid path."})
+        if http_client is None:
+            return JSONResponse(status_code=503, content={"error": "Router not ready."})
+        target = f"{DESKTOP_ORCHESTRATOR_URL}/dashboard/{subpath}"
+        try:
+            resp = await http_client.get(target, timeout=10.0)
+            return Response(
+                content=resp.content,
+                status_code=resp.status_code,
+                media_type=resp.headers.get("content-type", "text/html"),
+            )
+        except (httpx.HTTPError, OSError):
+            if not subpath:
+                html = (
+                    "<!doctype html><html><body style='font-family:system-ui;background:#020617;color:#e2e8f0;padding:2rem'>"
+                    "<h2>br.ai.n Dashboard — Desktop Offline</h2>"
+                    "<p>The Dashboard is not built locally on this Pi and the Desktop PC is currently asleep.</p>"
+                    "<button onclick=\"fetch('/wake-desktop').then(r=>r.json()).then(d=>{document.getElementById('s').textContent=d.message||'Waking...';setTimeout(()=>location.reload(),8000)})\" "
+                    "style='background:#0891b2;color:#fff;border:0;padding:10px 16px;border-radius:8px;cursor:pointer;font-weight:600'>"
+                    "Wake Desktop PC</button>"
+                    "<p id='s' style='color:#94a3b8;margin-top:1rem'></p>"
+                    "<p style='color:#64748b;font-size:0.85rem'>Tip: Run <code>cd dashboard &amp;&amp; npm install &amp;&amp; npm run build</code> on the Pi so the full Dashboard stays available even while Desktop sleeps.</p>"
+                    "</body></html>"
+                )
+                return Response(content=html, status_code=503, media_type="text/html")
+            return JSONResponse(
+                status_code=503,
+                content={"error": "Dashboard not built locally on Pi and Desktop is offline. Run `cd dashboard && npm run build` on Pi."},
+            )
 
 
 # =============================================================================
@@ -870,6 +905,34 @@ async def control_routing_proxy(request: Request):
             resp = await http_client.patch(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/routing", json=body, timeout=10.0)
         else:
             resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/routing", timeout=10.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+
+
+@app.get("/api/v1/control/providers/{provider_name}/models")
+async def control_provider_models_proxy(provider_name: str):
+    """Proxy live paid provider model catalog fetch to Desktop."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    try:
+        resp = await http_client.get(
+            f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/providers/{provider_name}/models",
+            timeout=20.0,
+        )
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+
+
+@app.post("/api/v1/control/escalate")
+async def control_escalate_proxy(request: Request):
+    """Proxy manual/automated blocker escalation to Desktop."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    try:
+        body = await request.json()
+        resp = await http_client.post(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/escalate", json=body, timeout=120.0)
         return JSONResponse(status_code=resp.status_code, content=resp.json())
     except (httpx.HTTPError, OSError, ValueError) as e:
         return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})

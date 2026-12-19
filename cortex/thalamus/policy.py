@@ -12,6 +12,7 @@ from typing import Any
 
 from cortex.prefrontal.config import (
     RoutingPolicyConfig,
+    SubsystemModelConfig,
     get_config,
     save_config,
 )
@@ -49,6 +50,12 @@ def get_policy_tier(subsystem: str) -> str:
     return str(getattr(cfg.routing.policies, subsystem, "local_only"))
 
 
+def get_subsystem_model_override(subsystem: str) -> SubsystemModelConfig:
+    """Return configured local/paid model overrides for `subsystem` (empty strings = default)."""
+    cfg = get_config()
+    return cfg.routing.subsystem_models.get(subsystem, SubsystemModelConfig())
+
+
 def resolve_route(
     subsystem: str,
     *,
@@ -56,8 +63,9 @@ def resolve_route(
     escalated: bool = False,
     preferred_provider: str | None = None,
 ) -> RouteDecision:
-    """Decide whether `subsystem` should execute locally or on a paid provider."""
+    """Decide whether `subsystem` should execute locally or on a paid provider, honoring per-subsystem models."""
     tier = get_policy_tier(subsystem)
+    override = get_subsystem_model_override(subsystem)
 
     wants_paid = force_paid or tier == "paid_only" or (tier == "auto_escalate" and escalated)
     if not wants_paid:
@@ -65,15 +73,18 @@ def resolve_route(
             subsystem=subsystem,
             target="local",
             tier=tier,
+            model=override.local_model or None,
             reason=f"policy={tier}",
         )
 
-    resolved = resolve_active_paid_provider(preferred=preferred_provider)
+    effective_provider = preferred_provider or (override.paid_provider or None)
+    resolved = resolve_active_paid_provider(preferred=effective_provider)
     if resolved is None:
         return RouteDecision(
             subsystem=subsystem,
             target="local",
             tier=tier,
+            model=override.local_model or None,
             reason="paid_unavailable_fallback_to_local",
         )
 
@@ -86,28 +97,39 @@ def resolve_route(
             target="local",
             tier=tier,
             provider_name=provider_name,
+            model=override.local_model or None,
             reason=f"budget_exceeded_fallback_to_local ({e})",
         )
 
+    chosen_paid_model = override.paid_model if (override.paid_model and (not override.paid_provider or override.paid_provider == provider_name)) else pcfg.default_model
     reason = "explicit_paid_override" if force_paid else ("escalated" if escalated else "policy=paid_only")
     return RouteDecision(
         subsystem=subsystem,
         target="paid",
         tier=tier,
         provider_name=provider_name,
-        model=pcfg.default_model,
+        model=chosen_paid_model,
         reason=reason,
     )
 
 
-def get_routing_matrix_snapshot() -> dict[str, Any]:
-    """Return full routing policy matrix, thresholds, and paid provider readiness."""
+def get_routing_matrix_snapshot(local_models: list[str] | None = None) -> dict[str, Any]:
+    """Return full routing policy matrix, per-subsystem model overrides, local & paid catalogs."""
     cfg = get_config()
+    sub_models: dict[str, dict[str, str]] = {}
+    for sub in RoutingPolicyConfig.model_fields:
+        ov = cfg.routing.subsystem_models.get(sub, SubsystemModelConfig())
+        sub_models[sub] = ov.model_dump()
+
     return {
         "default_paid_provider": cfg.routing.default_paid_provider,
+        "default_local_expert": cfg.models.default_expert,
+        "router_model": cfg.models.router_model,
         "complexity_threshold": cfg.routing.complexity_threshold,
         "max_local_retries_before_escalate": cfg.routing.max_local_retries_before_escalate,
         "policies": cfg.routing.policies.model_dump(),
+        "subsystem_models": sub_models,
+        "local_models": local_models if local_models is not None else list(cfg.models.presets.keys()),
         "valid_tiers": sorted(VALID_TIERS),
         "paid_providers": list_configured_paid_providers(),
     }
@@ -151,6 +173,23 @@ def update_routing_settings(
                 raise ValueError(f"Invalid tier '{tier}' for '{subsystem}'. Valid: {sorted(VALID_TIERS)}")
             setattr(cfg.routing.policies, subsystem, tier)
 
+    sub_model_updates = updates.get("subsystem_models")
+    if isinstance(sub_model_updates, dict):
+        for subsystem, mdata in sub_model_updates.items():
+            if subsystem not in VALID_SUBSYSTEMS or not isinstance(mdata, dict):
+                raise ValueError(f"Unknown subsystem '{subsystem}' in subsystem_models.")
+            cur = cfg.routing.subsystem_models.get(subsystem, SubsystemModelConfig())
+            if "local_model" in mdata:
+                cur.local_model = str(mdata["local_model"]).strip()
+            if "paid_provider" in mdata:
+                pp = str(mdata["paid_provider"]).strip()
+                if pp and pp not in cfg.paid_providers:
+                    raise ValueError(f"Unknown paid_provider '{pp}' for '{subsystem}'.")
+                cur.paid_provider = pp
+            if "paid_model" in mdata:
+                cur.paid_model = str(mdata["paid_model"]).strip()
+            cfg.routing.subsystem_models[subsystem] = cur
+
     provider_updates = updates.get("paid_providers")
     if isinstance(provider_updates, dict):
         for pname, pdata in provider_updates.items():
@@ -160,7 +199,12 @@ def update_routing_settings(
             if "enabled" in pdata:
                 target_p.enabled = bool(pdata["enabled"])
             if "default_model" in pdata:
-                target_p.default_model = str(pdata["default_model"]).strip()
+                dm = str(pdata["default_model"]).strip()
+                target_p.default_model = dm
+                if dm and dm not in target_p.available_models:
+                    target_p.available_models.insert(0, dm)
+            if "available_models" in pdata and isinstance(pdata["available_models"], list):
+                target_p.available_models = [str(m).strip() for m in pdata["available_models"] if str(m).strip()]
             if "daily_budget_usd" in pdata:
                 budget = float(pdata["daily_budget_usd"])
                 if budget < 0:

@@ -230,6 +230,13 @@
           "title": "Default Model",
           "type": "string"
         },
+        "available_models": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Available Models",
+          "type": "array"
+        },
         "enabled": {
           "default": false,
           "title": "Enabled",
@@ -305,6 +312,13 @@
         },
         "policies": {
           "$ref": "#/$defs/RoutingPolicyConfig"
+        },
+        "subsystem_models": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SubsystemModelConfig"
+          },
+          "title": "Subsystem Models",
+          "type": "object"
         }
       },
       "title": "RoutingConfig",
@@ -425,6 +439,28 @@
         }
       },
       "title": "RoutingPolicyConfig",
+      "type": "object"
+    },
+    "SubsystemModelConfig": {
+      "description": "Optional per-subsystem model overrides for local and paid execution.",
+      "properties": {
+        "local_model": {
+          "default": "",
+          "title": "Local Model",
+          "type": "string"
+        },
+        "paid_provider": {
+          "default": "",
+          "title": "Paid Provider",
+          "type": "string"
+        },
+        "paid_model": {
+          "default": "",
+          "title": "Paid Model",
+          "type": "string"
+        }
+      },
+      "title": "SubsystemModelConfig",
       "type": "object"
     }
   },

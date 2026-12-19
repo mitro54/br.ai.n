@@ -186,12 +186,16 @@ def list_configured_paid_providers() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for name, pcfg in cfg.paid_providers.items():
         has_key = is_secret_configured(pcfg.api_key_env)
+        models_list = list(pcfg.available_models)
+        if pcfg.default_model and pcfg.default_model not in models_list:
+            models_list.insert(0, pcfg.default_model)
         items.append({
             "name": name,
             "kind": pcfg.kind,
             "base_url": pcfg.base_url,
             "api_key_env": pcfg.api_key_env,
             "default_model": pcfg.default_model,
+            "available_models": models_list,
             "enabled": pcfg.enabled,
             "secret_configured": has_key,
             "ready": bool(pcfg.enabled and has_key and pcfg.default_model),
@@ -199,6 +203,74 @@ def list_configured_paid_providers() -> list[dict[str, Any]]:
             "today_usd": spend_tracker.get_today_spend_usd(name),
         })
     return items
+
+
+async def fetch_provider_models(provider_name: str) -> dict[str, Any]:
+    """Fetch live model IDs from a paid provider's `/models` endpoint (falling back to curated list)."""
+    cfg = get_config()
+    pcfg = cfg.paid_providers.get(provider_name)
+    if pcfg is None:
+        raise PaidProviderError(f"Unknown paid provider: '{provider_name}'")
+
+    fallback_models = list(pcfg.available_models)
+    if pcfg.default_model and pcfg.default_model not in fallback_models:
+        fallback_models.insert(0, pcfg.default_model)
+
+    api_key = resolve_secret(pcfg.api_key_env)
+    if not api_key:
+        return {
+            "provider": provider_name,
+            "source": "configured_fallback",
+            "models": fallback_models,
+            "note": f"Set {pcfg.api_key_env} in .env to fetch live models from {provider_name}.",
+        }
+
+    client = state.http_client
+    owns = False
+    if client is None:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=6.0))
+        owns = True
+
+    try:
+        base = pcfg.base_url.rstrip("/")
+        url = f"{base}/models"
+        if pcfg.kind == "anthropic":
+            headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        else:
+            headers = {"Authorization": f"Bearer {api_key}"}
+
+        resp = await client.get(url, headers=headers, timeout=15.0)
+        if resp.status_code != 200:
+            return {
+                "provider": provider_name,
+                "source": "configured_fallback",
+                "models": fallback_models,
+                "note": f"Live fetch returned HTTP {resp.status_code}; showing configured models.",
+            }
+        raw = resp.json()
+        entries = raw.get("data") if isinstance(raw, dict) else raw
+        live_ids = sorted({
+            str(item.get("id"))
+            for item in (entries or [])
+            if isinstance(item, dict) and item.get("id")
+        })
+        if live_ids:
+            return {
+                "provider": provider_name,
+                "source": "live_api",
+                "models": live_ids,
+            }
+        return {"provider": provider_name, "source": "configured_fallback", "models": fallback_models}
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return {
+            "provider": provider_name,
+            "source": "configured_fallback",
+            "models": fallback_models,
+            "note": f"Live fetch error ({e}); showing configured models.",
+        }
+    finally:
+        if owns:
+            await client.aclose()
 
 
 def resolve_active_paid_provider(preferred: str | None = None) -> tuple[str, PaidProviderConfig] | None:

@@ -55,7 +55,11 @@ from cortex.synapses.registry import (
     resolve_config,
     resolve_dropdown_model,
 )
-from cortex.thalamus.policy import format_routing_markdown, resolve_route
+from cortex.thalamus.policy import (
+    format_routing_markdown,
+    get_subsystem_model_override,
+    resolve_route,
+)
 from cortex.thalamus.stream import stream_proxy
 from cortex.thalamus.triage import analyze_request
 
@@ -584,10 +588,22 @@ async def proxy_ollama(request: Request):
             )
 
     # 3.5 Direct Paid Provider Fast Path (no GPU lock or local VRAM unload needed!)
+    has_vision_input = bool(messages) and (
+        bool(messages[-1].get("images"))
+        or (
+            isinstance(messages[-1].get("content"), list)
+            and any(isinstance(i, dict) and i.get("type") == "image_url" for i in messages[-1]["content"])
+        )
+    )
+    active_chat_subsystem = (
+        "chat_vision"
+        if has_vision_input
+        else ("chat_coding" if (state.expert_mode == "coding" or "!code" in prompt_lower or get_bound_project_dir(messages)) else "chat_general")
+    )
     explicit_paid_cfg = await resolve_dropdown_model(requested_model) if (is_explicit_model and not is_background_task) else None
     is_paid_bang = (not is_background_task) and any(kw in prompt_lower for kw in ("!paid", "!escalate"))
     auto_paid_decision = (
-        resolve_route("chat_general")
+        resolve_route(active_chat_subsystem)
         if (not is_explicit_model and not is_background_task and not is_paid_bang)
         else None
     )
@@ -652,6 +668,11 @@ async def proxy_ollama(request: Request):
         is_expert_warm = current_time < state.expert_warm_until
 
         default_expert_cfg = get_default_expert_config()
+        sub_override = get_subsystem_model_override(active_chat_subsystem)
+        if sub_override.local_model and not is_explicit_model:
+            resolved_sub = await resolve_dropdown_model(sub_override.local_model)
+            if resolved_sub.get("provider") != "paid":
+                default_expert_cfg = resolved_sub
         default_expert_model = default_expert_cfg["model"]
         target_model = ROUTER_MODEL
         target_config: dict | None = None

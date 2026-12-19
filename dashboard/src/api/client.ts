@@ -50,6 +50,10 @@ export const cortexApi = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  fetchProviderModels: (providerName: string) =>
+    apiJson<{ provider: string; source: string; models: string[]; note?: string }>(
+      `/api/v1/control/providers/${encodeURIComponent(providerName)}/models`,
+    ),
   getSpend: () => apiJson<{ date: string; total_today_usd: number }>('/api/v1/control/spend'),
 
   // Projects & Checkpointed Builds

@@ -20,6 +20,7 @@ nav:
   - Checkpointed Builds & Swarms: builds-and-swarms.md
   - Unified Knowledge Base: knowledge-base.md
   - Interfaces (Dashboard, Telegram, VS Code): interfaces.md
+  - Telegram Bot Setup: telegram-setup.md
   - Installation & Isolated Testing: installation-and-testing.md
 markdown_extensions:
   - admonition
