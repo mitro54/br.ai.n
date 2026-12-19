@@ -9,10 +9,15 @@ from unittest.mock import patch
 
 import orchestrator
 import router
-from cortex.cerebellum import planner, projects, runner
+from cortex.cerebellum import executor, planner, projects, runner
 from cortex.cerebellum.runner import BuildRunner, StepOutcome
-from cortex.cerebellum.state import load_project_state, summarize_state_markdown
+from cortex.cerebellum.state import (
+    PlanStep,
+    load_project_state,
+    summarize_state_markdown,
+)
 from cortex.cerebellum.swarm import SwarmRunner, SwarmTask
+from cortex.hippocampus.kb_store import KBStore
 from cortex.thalamus.policy import RouteDecision
 
 
@@ -196,10 +201,150 @@ def test_phase3_routes_and_router_classification():
     print("test_phase3_routes_and_router_classification passed!")
 
 
+async def test_real_coding_step_executor_tools_security_and_kb():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        projects_root = Path(tmpdir) / "projects"
+        temp_kb = KBStore(kb_dir=Path(tmpdir) / "kb")
+
+        st = await planner.generate_action_plan(
+            "calc-app",
+            "Build a tiny calculator module",
+            projects_dir=projects_root,
+        )
+        step = st.steps[0]
+        step.verification_cmd = "python3 -m unittest discover -s tests"
+
+        # 1. Verify security guards reject traversal, secrets, .brain, and unsafe commands
+        bad_cmd = await executor.run_safe_project_command(st.project_dir, "rm -rf /")
+        assert bad_cmd["ok"] is False
+        bad_pipe = await executor.run_safe_project_command(st.project_dir, "python3 --version | cat")
+        assert bad_pipe["ok"] is False
+        bad_git = await executor.run_safe_project_command(st.project_dir, "git push origin main")
+        assert bad_git["ok"] is False
+
+        # 2. Drive execute_coding_step with a mocked multi-turn tool-calling LLM
+        turn = 0
+
+        async def mock_llm(messages, tools, decision):
+            nonlocal turn
+            turn += 1
+            if turn == 1:
+                return {
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "project_write_file",
+                                        "arguments": '{"path": "src/calc_app/math_ops.py", "content": "def add(a: int, b: int) -> int:\\n    return a + b\\n"}',
+                                    },
+                                },
+                                {
+                                    "id": "call_2",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "project_write_file",
+                                        "arguments": '{"path": "tests/test_math.py", "content": "import sys, unittest\\nsys.path.insert(0, \'src\')\\nfrom calc_app.math_ops import add\\nclass T(unittest.TestCase):\\n    def test_add(self):\\n        self.assertEqual(add(2, 3), 5)\\n"}',
+                                    },
+                                },
+                                {
+                                    "id": "call_3",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "kb_save",
+                                        "arguments": '{"title": "Modular Python Math Skill", "content": "Keep pure math ops in src/<pkg>/math_ops.py", "kind": "skill", "namespace": "builder"}',
+                                    },
+                                },
+                                {
+                                    "id": "call_4",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "project_write_file",
+                                        "arguments": '{"path": "../escaped.py", "content": "nope"}',
+                                    },
+                                },
+                                {
+                                    "id": "call_5",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "project_read_file",
+                                        "arguments": '{"path": ".env"}',
+                                    },
+                                },
+                            ],
+                        }
+                    }]
+                }
+            # Verify security rejections were returned to the model in tool outputs
+            tool_msgs = [m["content"] for m in messages if m.get("role") == "tool"]
+            assert any("escapes project workspace" in c for c in tool_msgs)
+            assert any("secret file" in c for c in tool_msgs)
+            return {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "Implemented math_ops.add, added unittest, and saved reusable skill to KB.",
+                    }
+                }]
+            }
+
+        with patch.object(executor, "kb_store", temp_kb):
+            res = await executor.execute_coding_step(
+                st,
+                step,
+                ["Keep functions strictly typed"],
+                llm_call=mock_llm,
+            )
+
+        assert res.ok is True, f"Expected coding step to pass, got error: {res.error}"
+        assert res.tests_passed is True
+        assert "src/calc_app/math_ops.py" in res.touched_files
+        assert not (projects_root / "escaped.py").exists()
+        kb_hits = temp_kb.search("Modular Python Math Skill")
+        assert len(kb_hits) == 1
+    print("test_real_coding_step_executor_tools_security_and_kb passed!")
+
+
+async def test_build_runner_parallel_swarm_phase_batch():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        projects_root = Path(tmpdir) / "projects"
+        await planner.generate_action_plan("swarm-proj", "Parallel modules", projects_dir=projects_root)
+        planner.modify_action_plan(
+            "swarm-proj",
+            steps=[
+                PlanStep(id="p1_a", title="Module A", description="Build A", phase=1, files=["a.py"], worker_mode="parallel", checkpoint_after=True).model_dump(),
+                PlanStep(id="p1_b", title="Module B", description="Build B", phase=1, files=["b.py"], worker_mode="parallel", checkpoint_after=True).model_dump(),
+                PlanStep(id="p2_audit", title="Audit", description="Verify", phase=2, files=["tests/test_a.py"], worker_mode="sequential", subsystem="builder_safety").model_dump(),
+            ],
+            projects_dir=projects_root,
+        )
+        planner.approve_action_plan("swarm-proj", stop_after_phase=1, projects_dir=projects_root)
+
+        executed: list[str] = []
+
+        async def fast_step(build_state, step, steering):
+            executed.append(step.id)
+            return StepOutcome(ok=True, summary=f"done {step.id}", tests_passed=True, touched_files=step.files)
+
+        br = BuildRunner()
+        st_after = await br.execute_until_pause("swarm-proj", executor=fast_step, projects_dir=projects_root)
+        assert st_after.lifecycle == "checkpoint_paused"
+        assert set(executed) == {"p1_a", "p1_b"}
+        assert any(ev.get("event") == "swarm_batch_completed" for ev in st_after.history)
+        assert st_after.steps[2].status == "pending"
+    print("test_build_runner_parallel_swarm_phase_batch passed!")
+
+
 async def main():
     await test_plan_checkpoint_redirect_resume_and_promote()
     await test_mid_run_pause_preserves_exact_state()
     await test_swarm_runner_sequential_and_provider_aware_parallel()
+    await test_real_coding_step_executor_tools_security_and_kb()
+    await test_build_runner_parallel_swarm_phase_batch()
     test_phase3_routes_and_router_classification()
 
 
