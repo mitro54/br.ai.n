@@ -61,6 +61,11 @@ MODELS_CACHE_PATH = os.getenv(
     "MODELS_CACHE_PATH",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), ".desktop_models_cache.json"),
 )
+# Read-only synced snapshot from the Desktop source of truth (zero secrets)
+SYNC_SNAPSHOT_PATH = os.getenv(
+    "SYNC_SNAPSHOT_PATH",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".desktop_sync_snapshot.json"),
+)
 
 # =============================================================================
 # STATE
@@ -137,6 +142,8 @@ async def _desktop_health_monitor():
             _last_desktop_check = time.time()
             if _desktop_online and (not was_online or not os.path.isfile(MODELS_CACHE_PATH)):
                 await _refresh_desktop_models_cache()
+            if _desktop_online:
+                await _refresh_desktop_sync_snapshot()
         except asyncio.CancelledError:
             break
         except Exception as e:  # noqa: BLE001
@@ -185,6 +192,45 @@ async def _refresh_desktop_models_cache() -> list[dict] | None:
             if isinstance(models, list) and models:
                 _save_cached_models(models)
                 return models
+    except (httpx.HTTPError, OSError, ValueError):
+        pass
+    return None
+
+
+def _load_cached_sync_snapshot() -> dict:
+    """Load the last read-only Desktop sync snapshot from disk."""
+    if not os.path.isfile(SYNC_SNAPSHOT_PATH):
+        return {}
+    try:
+        with open(SYNC_SNAPSHOT_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _save_cached_sync_snapshot(data: dict) -> None:
+    """Persist read-only Desktop sync snapshot locally."""
+    try:
+        with open(SYNC_SNAPSHOT_PATH, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except OSError as e:
+        logger.debug(f"Could not save desktop sync snapshot: {e}")
+
+
+async def _refresh_desktop_sync_snapshot() -> dict | None:
+    """Pull sanitized config/status snapshot from Desktop source of truth and cache it locally."""
+    if http_client is None:
+        return None
+    try:
+        resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/sync-snapshot", timeout=3.0)
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, dict):
+                _save_cached_sync_snapshot(data)
+                return data
     except (httpx.HTTPError, OSError, ValueError):
         pass
     return None
@@ -698,6 +744,46 @@ async def health_check():
         "status": "ok",
         "router_model": ROUTER_MODEL,
         "desktop_online": desktop_status,
+        "desktop_url": DESKTOP_ORCHESTRATOR_URL,
+    })
+
+
+@app.get("/api/v1/control/status")
+async def control_status():
+    """Unified Online/Busy/Offline badge status served by the always-on Pi Router."""
+    waking = _wake_lock is not None and _wake_lock.locked()
+    if waking:
+        return JSONResponse(content={
+            "node": "router",
+            "desktop_status": "waking",
+            "desktop_online": False,
+            "busy": True,
+            "desktop_url": DESKTOP_ORCHESTRATOR_URL,
+        })
+
+    if http_client is not None:
+        try:
+            resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/status", timeout=2.5)
+            if resp.status_code == 200:
+                desktop_data = resp.json()
+                return JSONResponse(content={
+                    "node": "router",
+                    "desktop_status": desktop_data.get("status", "online_idle"),
+                    "desktop_online": True,
+                    "busy": bool(desktop_data.get("busy", False)),
+                    "desktop": desktop_data,
+                    "desktop_url": DESKTOP_ORCHESTRATOR_URL,
+                })
+        except (httpx.HTTPError, OSError, ValueError):
+            pass
+
+    cached = _load_cached_sync_snapshot()
+    return JSONResponse(content={
+        "node": "router",
+        "desktop_status": "offline",
+        "desktop_online": False,
+        "busy": False,
+        "last_synced_at": cached.get("synced_at"),
         "desktop_url": DESKTOP_ORCHESTRATOR_URL,
     })
 

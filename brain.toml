@@ -1,0 +1,130 @@
+# =============================================================================
+# br.ai.n Unified Configuration (Desktop = Source of Truth)
+# =============================================================================
+# Non-secret settings ONLY. All API keys & tokens MUST stay in `.env`.
+# Model presets are loaded live from `models.json` unless overridden under [models.presets].
+
+schema_version = 2
+
+[node]
+role = "desktop"
+source_of_truth = "desktop"
+host = "0.0.0.0"
+port = 8000
+pi_router_port = 8001
+
+[paths]
+projects_dir = "./projects"
+conversations_dir = "./conversations"
+models_dir = "~/models"
+kb_dir = "./kb"
+export_dir = "~/projects"
+models_json_path = "./models.json"
+
+[hardware]
+ollama_url = "http://localhost:11434"
+llamacpp_url = "http://localhost:8080"
+comfyui_url = "http://localhost:8188"
+llamacpp_binary = ""
+expert_ctx = 102400
+distill_ctx = 65536
+cline_ctx = 65536
+vram_safety_margin_mb = 400
+gui_vram_overhead_mb = 1600
+
+[models]
+default_expert = "Qwen4-35B (llama.cpp)"
+router_model = "qwen2.5:1.5b"
+auto_discover_ollama = true
+auto_discover_gguf_dir = "~/models"
+
+[routing]
+complexity_threshold = 6
+max_local_retries_before_escalate = 2
+default_paid_provider = "openrouter"
+
+[routing.policies]
+chat_general = "local_only"
+chat_coding = "auto_escalate"
+chat_vision = "local_only"
+triage = "local_only"
+builder_architect = "auto_escalate"
+builder_engineer = "local_only"
+builder_coder = "local_only"
+builder_test_engineer = "local_only"
+builder_safety = "auto_escalate"
+builder_unblocker = "auto_escalate"
+kb_ingestion = "local_only"
+
+[builder]
+prefer_uv = true
+require_plan_approval = true
+max_build_iterations = 5
+cline_max_retries = 6
+max_project_size_mb = 4096
+swarm_local_concurrency = 1
+swarm_cloud_concurrency = 4
+
+[paid_providers.openrouter]
+kind = "openrouter"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+default_model = "anthropic/claude-sonnet-4"
+enabled = false
+daily_budget_usd = 5.0
+
+[paid_providers.anthropic]
+kind = "anthropic"
+base_url = "https://api.anthropic.com/v1"
+api_key_env = "ANTHROPIC_API_KEY"
+default_model = "claude-sonnet-4-20250514"
+enabled = false
+daily_budget_usd = 5.0
+
+[paid_providers.openai]
+kind = "openai_compat"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+default_model = "gpt-4.1"
+enabled = false
+daily_budget_usd = 5.0
+
+[paid_providers.gemini]
+kind = "gemini"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key_env = "GEMINI_API_KEY"
+default_model = "gemini-2.5-pro"
+enabled = false
+daily_budget_usd = 5.0
+
+[paid_providers.deepseek]
+kind = "openai_compat"
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+default_model = "deepseek-reasoner"
+enabled = false
+daily_budget_usd = 5.0
+
+[paid_providers.dashscope]
+kind = "openai_compat"
+base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+api_key_env = "DASHSCOPE_API_KEY"
+default_model = "qwen3-coder-plus"
+enabled = false
+daily_budget_usd = 5.0
+
+[paid_providers.moonshot]
+kind = "openai_compat"
+base_url = "https://api.moonshot.ai/v1"
+api_key_env = "MOONSHOT_API_KEY"
+default_model = "kimi-k2-0711-preview"
+enabled = false
+daily_budget_usd = 5.0
+
+[paid_providers.zhipu]
+kind = "openai_compat"
+base_url = "https://api.z.ai/api/paas/v4"
+api_key_env = "ZHIPU_API_KEY"
+default_model = "glm-4.5"
+enabled = false
+daily_budget_usd = 5.0

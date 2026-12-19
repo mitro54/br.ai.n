@@ -33,6 +33,7 @@ gatekeeper-env/
 # Environment secrets & runtime caches
 .env
 .desktop_models_cache.json
+.desktop_sync_snapshot.json
 
 # External Tools
 ComfyUI/

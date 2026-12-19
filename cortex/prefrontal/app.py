@@ -1,0 +1,48 @@
+"""FastAPI composition root for the Desktop Orchestrator (`cortex.prefrontal.app`)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI
+
+from cortex.brainstem import vram
+from cortex.nerves import chat, control, internal
+from cortex.prefrontal.config import get_config
+from cortex.prefrontal.state import state
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logger = logging.getLogger("Bob-Orchestrator")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Manage application lifecycle: HTTP client, config validation, and idle sweeps."""
+    # Validate brain.toml + secret isolation on boot
+    get_config()
+    state.http_client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=10.0))
+    logger.info("HTTP client initialized.")
+
+    state.last_comfy_history_count = await vram.get_comfy_history_count()
+    cleanup_task = asyncio.create_task(vram.periodic_cleanup())
+
+    yield
+
+    cleanup_task.cancel()
+    await state.http_client.aclose()
+    logger.info("HTTP client closed.")
+
+
+def create_app() -> FastAPI:
+    """Create and configure the modular br.ai.n FastAPI application."""
+    application = FastAPI(title="Bob: AI Workspace Orchestrator (br.ai.n / cortex)", lifespan=lifespan)
+    application.include_router(chat.router)
+    application.include_router(internal.router)
+    application.include_router(control.router)
+    return application
+
+
+app = create_app()
