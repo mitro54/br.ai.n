@@ -79,7 +79,7 @@ nvidia-smi
 
    # Optional: Ollama-hosted 27B expert (auto-appears in Open WebUI dropdown)
    ollama pull qwen3.8:27b
-   ollama create qwen3.8opt:latest -f Modelfile.qwen38opt
+   ollama create qwen3.8opt:latest -f assets/Modelfile.qwen38opt
    ```
 
 3. **Apply VRAM Guardrail:** Set `OLLAMA_KEEP_ALIVE=0` globally in the Ollama systemd service so idle Ollama models drop from VRAM immediately:
@@ -289,10 +289,5 @@ jobs:
     - name: Lint with Ruff
       run: uv run ruff check .
     - name: Run Unit Tests
-      run: |
-        uv run python test_advanced_mover.py
-        uv run python test_context_compactor.py
-        uv run python test_model_registry.py
-        uv run python test_router.py
-        uv run python test_security.py
+      run: uv run python -m tests.run_all
 ```

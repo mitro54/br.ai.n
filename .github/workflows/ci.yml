@@ -13,9 +13,4 @@ jobs:
     - name: Lint with Ruff
       run: uv run ruff check .
     - name: Run Unit Tests
-      run: |
-        uv run python test_advanced_mover.py
-        uv run python test_context_compactor.py
-        uv run python test_model_registry.py
-        uv run python test_router.py
-        uv run python test_security.py
+      run: uv run python -m tests.run_all

@@ -106,7 +106,8 @@ A high-level overview of the **br.ai.n** workspace and its core components:
 │   └── entrypoint.sh        #   - Autonomous Build Execution Flow
 ├── searxng/                 # 🔍 Search Engine Configuration
 ├── conversations/           # 🏗️ Workspace Root (Autonomous projects live here)
-├── test_*.py                # ✅ Automated Unit & Security Test Suites
+├── tests/                   # ✅ Automated Unit & Security Test Suites (`uv run python -m tests.run_all`)
+├── assets/                  # 📦 Static Templates (Modelfile, ComfyUI workflows)
 ├── ARCHITECTURE.md          # 📜 Deep Technical documentation
 ├── SETUP.md                 # 🛠️ Manual step-by-step setup guide
 └── README.md                # 📖 Main entry point & Quick Start
@@ -155,7 +156,7 @@ ollama pull qwen2.5:1.5b
 ollama pull qwen3.8:27b
 
 # 3. Create the optimized 65k context Expert model (recommended for 24GB VRAM)
-ollama create qwen3.8opt:latest -f Modelfile.qwen38opt
+ollama create qwen3.8opt:latest -f assets/Modelfile.qwen38opt
 
 # Verify it's running
 curl http://localhost:11434/api/tags
@@ -163,7 +164,7 @@ curl http://localhost:11434/api/tags
 - **Default port:** `11434`
 - **API format:** Ollama native + OpenAI-compatible (`/v1/chat/completions`)
 - **Model management:** Automatic (loads on first request, unloads via `keep_alive`)
-- **Included Modelfile:** `Modelfile.qwen38opt` configures `qwen3.8opt:latest` with a 65,536 token context window and custom sampling to fit perfectly within 24GB VRAM.
+- **Included Modelfile:** `assets/Modelfile.qwen38opt` configures `qwen3.8opt:latest` with a 65,536 token context window and custom sampling to fit perfectly within 24GB VRAM.
 </details>
 
 <details>
@@ -577,7 +578,7 @@ To ensure optimal performance and prevent VRAM fragmentation, you must install t
 3. Set **Image Generation Engine** to `ComfyUI`.
 4. Set **ComfyUI Base URL** to `http://host.docker.internal:8188`.
 5. Set the **Model Name** to `flux-2-klein-9b-fp8.safetensors`.
-6. Upload the provided `flux2api.json` workflow file in the same settings area.
+6. Upload the provided `assets/flux2api.json` workflow file in the same settings area.
 7. Under **ComfyUI Workflow Nodes**, ensure the **Text Input** is mapped to **Node ID 4**.
 
 ---

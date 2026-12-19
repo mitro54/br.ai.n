@@ -13,7 +13,8 @@ import orchestrator
 import router
 
 # Add cline-builder/tools to path so we can test fetch_page directly
-_TOOLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cline-builder")
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_TOOLS_DIR = os.path.join(_REPO_ROOT, "cline-builder")
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 

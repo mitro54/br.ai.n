@@ -286,23 +286,65 @@ async def _send_wol() -> bool:
 
 async def _kill_desktop_gui():
     """
-    Calls the waker service's /kill-gui endpoint to stop the display manager.
-    Frees ~2.5GB VRAM on the desktop for AI workloads.
+    Stop the Desktop display manager (gdm3) on wake to free ~1.5-2.5GB VRAM.
+    1. Tries the waker service's /kill-gui endpoint first (when configured).
+    2. Falls back to direct SSH (`sudo -n /usr/bin/systemctl stop gdm3`), guarded
+       so it refuses to kill an active logged-in human desktop session.
     """
     if not KILL_GUI_ON_WAKE:
         return
+
+    # 1. Try waker service if token is configured
+    if WAKER_TOKEN and http_client is not None:
+        try:
+            resp = await http_client.get(
+                f"{WAKER_URL}/kill-gui",
+                headers={"x-auth-token": WAKER_TOKEN},
+                timeout=15.0,
+            )
+            if resp.status_code == 200:
+                logger.info("Desktop GUI stopped via waker service to free VRAM.")
+                return
+            logger.warning(f"Waker /kill-gui returned {resp.status_code}; trying direct SSH fallback.")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Waker /kill-gui failed ({e}); trying direct SSH fallback.")
+
+    # 2. Direct SSH fallback (uses same SSH target as start_desktop.sh, skips if a user is logged in)
+    if not DESKTOP_SSH_USER or not DESKTOP_SSH_HOST:
+        logger.warning("Cannot stop Desktop GUI via SSH: DESKTOP_SSH_USER/HOST not configured.")
+        return
+
+    safe_stop_cmd = (
+        "for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do "
+        "info=$(loginctl show-session \"$s\" -p Type -p Class -p Name 2>/dev/null); "
+        "if printf '%s\\n' \"$info\" | grep -Eq '^Type=(wayland|x11)$' "
+        "&& printf '%s\\n' \"$info\" | grep -q '^Class=user$' "
+        "&& ! printf '%s\\n' \"$info\" | grep -q '^Name=gdm'; then "
+        "echo 'ACTIVE_USER_SESSION'; exit 0; fi; done; "
+        "sudo -n /usr/bin/systemctl stop gdm3"
+    )
     try:
-        resp = await http_client.get(
-            f"{WAKER_URL}/kill-gui",
-            headers={"x-auth-token": WAKER_TOKEN},
-            timeout=15.0
+        proc = await asyncio.create_subprocess_exec(
+            "ssh",
+            "-o", "ConnectTimeout=10",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "BatchMode=yes",
+            f"{DESKTOP_SSH_USER}@{DESKTOP_SSH_HOST}",
+            "--",
+            safe_stop_cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
-        if resp.status_code == 200:
-            logger.info("Desktop GUI stopped to free VRAM.")
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+        out_str = stdout.decode().strip()
+        if "ACTIVE_USER_SESSION" in out_str:
+            logger.info("Skipped stopping Desktop GUI via SSH: active user session detected.")
+        elif proc.returncode == 0:
+            logger.info("Desktop GUI stopped via direct SSH fallback to free VRAM.")
         else:
-            logger.warning(f"Kill GUI returned {resp.status_code} (may already be stopped).")
+            logger.warning(f"Direct SSH GUI stop returned code {proc.returncode}: {stderr.decode().strip()}")
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"Kill GUI failed (non-critical): {e}")
+        logger.warning(f"Direct SSH GUI stop failed (non-critical): {e}")
 
 
 async def _start_desktop_services():
@@ -491,6 +533,7 @@ def _classify_request(messages: list) -> str:
     desktop_commands = [
         "!build", "!move", "!lock", "!unlock", "!stop", "!status",
         "!logs", "!clone", "!doctor", "!expert", "!code", "!general",
+        "!screen", "!gui", "!shutdown", "!scan",
         "hey expert", "hey code"
     ]
     if any(cmd in last_content for cmd in desktop_commands):
@@ -786,6 +829,41 @@ async def control_status():
         "last_synced_at": cached.get("synced_at"),
         "desktop_url": DESKTOP_ORCHESTRATOR_URL,
     })
+
+
+@app.get("/api/v1/control/hardware/scan")
+async def control_hardware_scan():
+    """Proxy Desktop hardware/GGUF scan from the Pi Router."""
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    try:
+        resp = await http_client.get(f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/hardware/scan", timeout=15.0)
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+
+
+@app.post("/api/v1/control/host/{action:path}")
+async def control_host_proxy(action: str, request: Request):
+    """Proxy host GUI/shutdown commands (gui/start, gui/stop, shutdown) to the Desktop."""
+    if action not in ("gui/start", "gui/stop", "shutdown"):
+        return JSONResponse(status_code=404, content={"error": f"Unknown host action: {action}"})
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+    body = None
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        body = {}
+    try:
+        resp = await http_client.post(
+            f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/host/{action}",
+            json=body,
+            timeout=25.0,
+        )
+        return JSONResponse(status_code=resp.status_code, content=resp.json())
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
 
 
 @app.get("/wake-desktop")

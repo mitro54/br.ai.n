@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 import context_compactor
 import mover
-from cortex.brainstem import vram
+from cortex.brainstem import host, vram
 from cortex.cerebellum import pipeline
 from cortex.hippocampus.workspace import (
     extract_message_text,
@@ -26,6 +26,7 @@ from cortex.hippocampus.workspace import (
 )
 from cortex.nerves.doctor import handle_doctor_command
 from cortex.nerves.tools import handle_agentic_request
+from cortex.prefrontal.scanner import format_scan_markdown, scan_hardware_and_models
 from cortex.prefrontal.state import state
 from cortex.synapses.llamacpp import provider_load, stop_llamacpp_server
 from cortex.synapses.registry import (
@@ -287,7 +288,10 @@ async def proxy_ollama(request: Request):
             state.last_comfy_history_count = current_history_count
             asyncio.create_task(vram.free_comfyui())
 
-        maintenance_commands = ["!status", "!stop", "!move", "!build", "!lock", "!unlock", "!doctor"]
+        maintenance_commands = [
+            "!status", "!stop", "!move", "!build", "!lock", "!unlock", "!doctor",
+            "!screen", "!gui", "!shutdown", "!scan",
+        ]
         is_maintenance_followup = False
         if is_background_task and len(messages) >= 3:
             prev_user_msg = (
@@ -361,6 +365,28 @@ async def proxy_ollama(request: Request):
             logger.info("Command: Doctor diagnostic check triggered.")
             doctor_msg = await handle_doctor_command()
             return command_response(doctor_msg, is_streaming, is_native)
+        elif "!scan" in prompt_lower:
+            logger.info("Command: Hardware & VRAM auto-scan triggered.")
+            report = await scan_hardware_and_models()
+            return command_response(format_scan_markdown(report), is_streaming, is_native)
+        elif any(cmd in prompt_lower for cmd in ("!screen on", "!gui on")):
+            logger.info("Command: Screen/GUI start triggered.")
+            res = await host.start_gui()
+            prefix = "🖥️ " if res.get("ok") else "⚠️ "
+            return command_response(f"{prefix}{res.get('message', '')}", is_streaming, is_native)
+        elif any(cmd in prompt_lower for cmd in ("!screen off", "!gui off")):
+            logger.info("Command: Screen/GUI stop triggered.")
+            force = "--force" in prompt_lower
+            res = await host.stop_gui(force=force)
+            prefix = "🌑 " if res.get("ok") else "⚠️ "
+            return command_response(f"{prefix}{res.get('message', '')}", is_streaming, is_native)
+        elif "!shutdown" in prompt_lower:
+            logger.info("Command: Host shutdown triggered.")
+            force = "--force" in prompt_lower
+            pipeline_running = await pipeline.is_pipeline_active()
+            res = await host.shutdown_host(force=force, pipeline_active=pipeline_running)
+            prefix = "⏻ " if res.get("ok") else "⚠️ "
+            return command_response(f"{prefix}{res.get('message', '')}", is_streaming, is_native)
 
     # 4. Request Orchestration
     try:
