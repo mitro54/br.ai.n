@@ -112,7 +112,7 @@ Send any plain text message to chat with your currently selected model (defaults
 | `/models` | List every available model (Bob, local Qwen4 / Ollama presets, local GGUFs, and enabled Paid providers) |
 | `/model 2` | Switch to model `#2` from `/models` |
 | `/model Qwen4-35B (llama.cpp)` | Switch by exact or partial name (case-insensitive) |
-| `/model Paid: anthropic/claude-sonnet-4-6` | Switch directly to a paid provider model |
+| `/model Paid: anthropic/claude-sonnet-5-5` | Switch directly to a paid provider model |
 | `/model Bob` | Switch back to Bob auto-routing |
 | `/clear` | Reset your chat conversation history |
 

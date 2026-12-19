@@ -83,8 +83,29 @@ async def test_paid_adapters_openai_compat_and_anthropic_plus_budget():
             assert "x-api-key" in anth_kwargs["headers"]
             assert anth_kwargs["json"]["system"] == "Be brief"
 
-            # 3. Budget cap enforcement
-            tracker.record("deepseek", "deepseek-reasoner", 0, 0, cost_usd=0.06)
+            # 3. OpenAI uses max_completion_tokens (required by GPT-6)
+            cfg.paid_providers["openai"].enabled = True
+            save_config(cfg, config_path=cfg_path)
+            os.environ["OPENAI_API_KEY"] = "sk-fake-openai-key-1234567890"
+            invalidate_config_cache()
+            try:
+                oa_resp = MagicMock(status_code=200)
+                oa_resp.json.return_value = {
+                    "id": "chatcmpl-oa",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "GPT-6 reply"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 50},
+                }
+                mock_client.post = AsyncMock(return_value=oa_resp)
+                out_oa = await paid.call_paid_chat("openai", [{"role": "user", "content": "Hi"}], tracker=tracker)
+                assert out_oa["choices"][0]["message"]["content"] == "GPT-6 reply"
+                oa_body = mock_client.post.call_args.kwargs["json"]
+                assert "max_completion_tokens" in oa_body and "max_tokens" not in oa_body
+            finally:
+                os.environ.pop("OPENAI_API_KEY", None)
+                invalidate_config_cache()
+
+            # 4. Budget cap enforcement
+            tracker.record("deepseek", "deepseek-flash", 0, 0, cost_usd=0.06)
             try:
                 await paid.call_paid_chat("deepseek", [{"role": "user", "content": "Over budget"}], tracker=tracker)
                 raise AssertionError("Expected BudgetExceededError")
@@ -231,25 +252,25 @@ async def test_subsystem_model_overrides_and_live_catalog():
                     "subsystem_models": {
                         "builder_architect": {
                             "paid_provider": "anthropic",
-                            "paid_model": "claude-opus-4-6",
+                            "paid_model": "claude-opus-5-5",
                         },
                         "chat_coding": {
                             "local_model": "Qwen4-35B (llama.cpp)",
                         },
                     },
                     "paid_providers": {
-                        "anthropic": {"enabled": True, "default_model": "claude-sonnet-4-6"},
+                        "anthropic": {"enabled": True, "default_model": "claude-sonnet-5-5"},
                     },
                 },
                 config_path=cfg_path,
             )
-            assert snap["subsystem_models"]["builder_architect"]["paid_model"] == "claude-opus-4-6"
+            assert snap["subsystem_models"]["builder_architect"]["paid_model"] == "claude-opus-5-5"
             assert snap["subsystem_models"]["chat_coding"]["local_model"] == "Qwen4-35B (llama.cpp)"
 
             d_arch = resolve_route("builder_architect")
             assert d_arch.target == "paid"
             assert d_arch.provider_name == "anthropic"
-            assert d_arch.model == "claude-opus-4-6"
+            assert d_arch.model == "claude-opus-5-5"
 
             d_code = resolve_route("chat_coding")
             assert d_code.target == "local"
@@ -258,12 +279,13 @@ async def test_subsystem_model_overrides_and_live_catalog():
             # Fallback catalog when API key is missing
             fallback_res = await paid.fetch_provider_models("openai")
             assert fallback_res["source"] == "configured_fallback"
-            assert "gpt-5.4" in fallback_res["models"]
+            assert "gpt-6.2-sol" in fallback_res["models"]
+            assert "gpt-6.3-astra" in fallback_res["models"]
 
-            # Live API parsing when key is present
+            # Live API parsing when key is present (Anthropic + Gemini models/ prefix + OpenRouter :batch filter)
             live_resp = MagicMock(status_code=200)
             live_resp.json.return_value = {
-                "data": [{"id": "claude-opus-4-6"}, {"id": "claude-sonnet-4-6"}]
+                "data": [{"id": "claude-opus-5-5"}, {"id": "claude-sonnet-5-5"}]
             }
             mock_client = MagicMock()
             mock_client.get = AsyncMock(return_value=live_resp)
@@ -271,7 +293,46 @@ async def test_subsystem_model_overrides_and_live_catalog():
 
             live_res = await paid.fetch_provider_models("anthropic")
             assert live_res["source"] == "live_api"
-            assert "claude-opus-4-6" in live_res["models"]
+            assert "claude-opus-5-5" in live_res["models"]
+
+            # Verify Gemini prefix normalization and OpenRouter :batch filtering
+            gem_ids = paid._normalize_live_model_ids(
+                "gemini",
+                "gemini",
+                [{"id": "models/gemini-4-hydrogen"}, {"id": "models/text-embedding-004"}],
+            )
+            assert gem_ids == ["gemini-4-hydrogen"]
+
+            or_ids = paid._normalize_live_model_ids(
+                "openrouter",
+                "openrouter",
+                [
+                    {"id": "anthropic/claude-opus-5.5", "created": 200},
+                    {"id": "anthropic/claude-opus-5.5:batch", "created": 200},
+                    {"id": "openai/gpt-6.3-astra", "created": 300},
+                ],
+            )
+            assert or_ids == ["openai/gpt-6.3-astra", "anthropic/claude-opus-5.5"]
+
+            # Verify OpenAI uses max_completion_tokens (required for GPT-6) and Anthropic translates tool calls
+            anth_payload = paid._build_anthropic_payload(
+                [{"role": "user", "content": "Read file"}],
+                "claude-sonnet-5-5",
+                tools=[{"type": "function", "function": {"name": "read_file", "description": "Read", "parameters": {"type": "object"}}}],
+            )
+            assert anth_payload["tools"][0]["name"] == "read_file"
+            assert "input_schema" in anth_payload["tools"][0]
+
+            anth_oai = paid._anthropic_response_to_openai(
+                {
+                    "id": "msg_tool",
+                    "content": [{"type": "tool_use", "id": "tu_1", "name": "read_file", "input": {"path": "a.py"}}],
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                },
+                "claude-sonnet-5-5",
+            )
+            assert anth_oai["choices"][0]["finish_reason"] == "tool_calls"
+            assert anth_oai["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "read_file"
         finally:
             if orig_cfg_env is None:
                 os.environ.pop("BRAIN_CONFIG_PATH", None)

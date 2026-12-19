@@ -205,6 +205,11 @@ def update_routing_settings(
                     target_p.available_models.insert(0, dm)
             if "available_models" in pdata and isinstance(pdata["available_models"], list):
                 target_p.available_models = [str(m).strip() for m in pdata["available_models"] if str(m).strip()]
+            if "base_url" in pdata:
+                burl = str(pdata["base_url"]).strip().rstrip("/")
+                if not burl.startswith(("http://", "https://")):
+                    raise ValueError(f"Invalid base_url for '{pname}': must start with http:// or https://")
+                target_p.base_url = burl
             if "daily_budget_usd" in pdata:
                 budget = float(pdata["daily_budget_usd"])
                 if budget < 0:

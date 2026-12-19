@@ -33,6 +33,7 @@ export function RoutingMatrix({ onToast }: Props) {
   const [refreshingProvider, setRefreshingProvider] = useState<string | null>(null)
   const [liveModels, setLiveModels] = useState<Record<string, string[]>>({})
   const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({})
+  const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({})
   const [customModelDrafts, setCustomModelDrafts] = useState<Record<string, string>>({})
 
   const load = async () => {
@@ -41,10 +42,13 @@ export function RoutingMatrix({ onToast }: Props) {
       setRouting(r)
       setTodayUsd(s.total_today_usd)
       const drafts: Record<string, string> = {}
+      const urls: Record<string, string> = {}
       for (const p of r.paid_providers) {
         drafts[p.name] = String(p.daily_budget_usd)
+        urls[p.name] = p.base_url
       }
       setBudgetDrafts(drafts)
+      setUrlDrafts(urls)
     } catch (e) {
       onToast(`Routing load error: ${(e as Error).message}`)
     }
@@ -106,6 +110,18 @@ export function RoutingMatrix({ onToast }: Props) {
     await patchAndSync(
       { paid_providers: { [name]: { daily_budget_usd: val } } },
       `${name} daily budget -> $${val.toFixed(2)}`,
+    )
+  }
+
+  const saveProviderUrl = async (name: string) => {
+    const val = (urlDrafts[name] ?? '').trim()
+    if (!val.startsWith('http://') && !val.startsWith('https://')) {
+      onToast('Base URL must start with http:// or https://')
+      return
+    }
+    await patchAndSync(
+      { paid_providers: { [name]: { base_url: val } } },
+      `${name} endpoint -> ${val}`,
     )
   }
 
@@ -408,6 +424,24 @@ export function RoutingMatrix({ onToast }: Props) {
                     </div>
                   </label>
                 </div>
+
+                {/* Editable Base URL */}
+                <label className="flex flex-col gap-0.5 text-[10px] text-slate-500">
+                  <span className="uppercase tracking-wider">API Base URL</span>
+                  <input
+                    value={urlDrafts[p.name] ?? p.base_url}
+                    onChange={(e) =>
+                      setUrlDrafts((prev) => ({ ...prev, [p.name]: e.target.value }))
+                    }
+                    onBlur={() => {
+                      const draft = (urlDrafts[p.name] ?? '').trim()
+                      if (draft && draft !== p.base_url) {
+                        void saveProviderUrl(p.name)
+                      }
+                    }}
+                    className="rounded border border-slate-800/80 bg-slate-900/60 px-2 py-0.5 font-mono text-[10px] text-slate-300 focus:border-cyan-500 focus:outline-none"
+                  />
+                </label>
 
                 {/* Custom model ID input + spend footer */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">

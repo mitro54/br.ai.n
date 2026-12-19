@@ -18,11 +18,11 @@ In the Dashboard (**Routing & Paid**) or directly in `brain.toml` under `[routin
 [routing.subsystem_models.chat_coding]
 local_model = "Qwen4-35B (llama.cpp)"
 paid_provider = "anthropic"
-paid_model = "claude-sonnet-4-6"
+paid_model = "claude-sonnet-5-5"
 
 [routing.subsystem_models.builder_architect]
 paid_provider = "openai"
-paid_model = "gpt-5.4"
+paid_model = "gpt-6.3-astra"
 ```
 
 ## Live Model Catalog Sync

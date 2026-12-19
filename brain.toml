@@ -1,8 +1,7 @@
 # =============================================================================
 # br.ai.n Unified Configuration (Desktop = Source of Truth)
 # =============================================================================
-# Non-secret settings ONLY. All API keys & tokens MUST stay in `.env`.
-# Model presets are loaded live from `models.json` unless overridden under [models.presets].
+# Non-secret settings ONLY. All API keys & tokens live exclusively in `.env`.
 
 schema_version = 2
 
@@ -41,7 +40,7 @@ auto_discover_gguf_dir = "~/models"
 [routing]
 complexity_threshold = 6
 max_local_retries_before_escalate = 2
-default_paid_provider = "openrouter"
+default_paid_provider = "gemini"
 
 [routing.policies]
 chat_general = "local_only"
@@ -56,6 +55,8 @@ builder_safety = "auto_escalate"
 builder_unblocker = "auto_escalate"
 kb_ingestion = "local_only"
 
+[routing.subsystem_models]
+
 [builder]
 prefer_uv = true
 require_plan_approval = true
@@ -65,12 +66,14 @@ max_project_size_mb = 4096
 swarm_local_concurrency = 1
 swarm_cloud_concurrency = 4
 
+[paid_providers]
+
 [paid_providers.openrouter]
 kind = "openrouter"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-default_model = "anthropic/claude-sonnet-4.6"
-available_models = ["anthropic/claude-opus-4.6", "anthropic/claude-sonnet-4.6", "openai/gpt-5.4", "openai/gpt-5.4-mini", "google/gemini-2.5-pro", "deepseek/deepseek-r1", "qwen/qwen3-coder", "moonshotai/kimi-k2.5", "z-ai/glm-4.7"]
+default_model = "anthropic/claude-sonnet-5.5"
+available_models = ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5", "anthropic/claude-fable-5.2", "openai/gpt-6.3-astra", "openai/gpt-6.2-sol", "openai/gpt-6.1-terra-pro", "google/gemini-4-carbon", "google/gemini-4-hydrogen", "google/gemini-4-neon", "google/gemini-helium", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4-pro-0813", "qwen/qwen4-max", "qwen/qwen3.8-flash", "moonshotai/kimi-k3.1-pro", "z-ai/glm-5.4", "z-ai/glm-5.3", "openrouter/auto", "openrouter/auto-code", "openrouter/free"]
 enabled = false
 daily_budget_usd = 5.0
 
@@ -78,8 +81,8 @@ daily_budget_usd = 5.0
 kind = "anthropic"
 base_url = "https://api.anthropic.com/v1"
 api_key_env = "ANTHROPIC_API_KEY"
-default_model = "claude-sonnet-4-6"
-available_models = ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"]
+default_model = "claude-sonnet-5-5"
+available_models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
 enabled = false
 daily_budget_usd = 5.0
 
@@ -87,8 +90,8 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
-default_model = "gpt-5.4"
-available_models = ["gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "o3", "o4-mini"]
+default_model = "gpt-6.2-sol"
+available_models = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-astra", "gpt-6.1-sol"]
 enabled = false
 daily_budget_usd = 5.0
 
@@ -96,8 +99,8 @@ daily_budget_usd = 5.0
 kind = "gemini"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 api_key_env = "GEMINI_API_KEY"
-default_model = "gemini-2.5-pro"
-available_models = ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+default_model = "gemini-4-hydrogen"
+available_models = ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]
 enabled = false
 daily_budget_usd = 5.0
 
@@ -105,8 +108,8 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"
-default_model = "deepseek-reasoner"
-available_models = ["deepseek-reasoner", "deepseek-chat"]
+default_model = "deepseek-flash"
+available_models = ["deepseek-v4-pro", "deepseek-flash", "deepseek-v4.1-flash-1214"]
 enabled = false
 daily_budget_usd = 5.0
 
@@ -114,8 +117,8 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 api_key_env = "DASHSCOPE_API_KEY"
-default_model = "qwen3-coder-plus"
-available_models = ["qwen3-coder-plus", "qwen3-max", "qwen3.5-plus", "qwq-plus"]
+default_model = "qwen4-max"
+available_models = ["qwen4-max", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus"]
 enabled = false
 daily_budget_usd = 5.0
 
@@ -123,8 +126,8 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://api.moonshot.ai/v1"
 api_key_env = "MOONSHOT_API_KEY"
-default_model = "kimi-k2.5"
-available_models = ["kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview"]
+default_model = "kimi-k3.1-pro"
+available_models = ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"]
 enabled = false
 daily_budget_usd = 5.0
 
@@ -132,7 +135,7 @@ daily_budget_usd = 5.0
 kind = "openai_compat"
 base_url = "https://api.z.ai/api/paas/v4"
 api_key_env = "ZHIPU_API_KEY"
-default_model = "glm-4.7"
-available_models = ["glm-4.7", "glm-4.7-flash", "glm-4.5-air"]
+default_model = "glm-5.4"
+available_models = ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2", "glm-5v-turbo", "glm-4.7"]
 enabled = false
 daily_budget_usd = 5.0
