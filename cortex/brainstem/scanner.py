@@ -1,4 +1,4 @@
-"""Hardware & GGUF Context Auto-Scanner (`cortex/prefrontal/scanner.py`).
+"""Hardware & GGUF Context Auto-Scanner (`cortex/brainstem/scanner.py`).
 
 Inspects GPU VRAM (`nvidia-smi`), system RAM, and local GGUF headers/tensors to compute
 exact KV-cache growth rates and safe `ctx_size` recommendations for both Desktop GUI
