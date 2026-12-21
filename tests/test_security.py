@@ -276,12 +276,95 @@ def test_embedded_inline_secrets_blocked():
     print("test_embedded_inline_secrets_blocked passed!")
 
 
+async def test_build_subprocess_strips_secrets_and_blocks_git_escape():
+    import os
+    import tempfile
+    from pathlib import Path
+
+    from cortex.cerebellum.executor import run_safe_project_command
+
+    old_k = os.environ.get("OPENAI_API_KEY")
+    old_t = os.environ.get("TELEGRAM_BOT_TOKEN")
+    os.environ["OPENAI_API_KEY"] = "sk-test-never-leak-1234567890123456"
+    os.environ["TELEGRAM_BOT_TOKEN"] = "12345678:AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPP"
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "probe.py"
+            p.write_text("import os\nprint('K=', os.getenv('OPENAI_API_KEY', ''), 'T=', os.getenv('TELEGRAM_BOT_TOKEN', ''))\n")
+            res = await run_safe_project_command(td, "python3 probe.py")
+            assert res["ok"], f"Probe failed: {res}"
+            assert "sk-test-never-leak" not in res["output"]
+            assert "AABBCCDDEEFF" not in res["output"]
+
+            for bad_git in ("git -c core.pager=evil status", "git clean -fdx", "git reset --hard HEAD"):
+                gres = await run_safe_project_command(td, bad_git)
+                assert not gres["ok"], f"Expected {bad_git} to be blocked"
+                assert "not permitted" in gres["output"].lower()
+    finally:
+        if old_k is None:
+            os.environ.pop("OPENAI_API_KEY", None)
+        else:
+            os.environ["OPENAI_API_KEY"] = old_k
+        if old_t is None:
+            os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+        else:
+            os.environ["TELEGRAM_BOT_TOKEN"] = old_t
+    print("test_build_subprocess_strips_secrets_and_blocks_git_escape passed!")
+
+
+async def test_kb_ingest_blocks_null_byte_symlink_escape_and_ipv6_mapped_ssrf():
+    import socket
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from cortex.hippocampus.kb_ingest import (
+        _validate_public_url,
+        assert_safe_ingest_path,
+        ingest_local_directory,
+    )
+    from cortex.hippocampus.kb_store import KBStore
+
+    try:
+        assert_safe_ingest_path(Path("/tmp/ok\x00.txt"))
+        raise AssertionError("Expected PermissionError for null byte path")
+    except PermissionError:
+        pass
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        outside = base / "outside_secret.txt"
+        outside.write_text("TOP_SECRET_DATA", encoding="utf-8")
+        proj = base / "proj"
+        proj.mkdir()
+        (proj / "readme.md").write_text("Clean readme", encoding="utf-8")
+        (proj / "escape.md").symlink_to(outside)
+
+        kb = KBStore(kb_dir=base / "kb")
+        entries = ingest_local_directory(proj, store=kb)
+        titles = [e.title for e in entries]
+        assert "readme.md" in titles
+        assert "escape.md" not in titles
+
+    for mapped_ip in ("::ffff:169.254.169.254", "::ffff:127.0.0.1"):
+        fake_info = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (mapped_ip, 80, 0, 0))]
+        with patch("socket.getaddrinfo", return_value=fake_info):
+            try:
+                _validate_public_url("http://rebind.example.invalid/")
+                raise AssertionError(f"Expected SSRF block for {mapped_ip}")
+            except ValueError:
+                pass
+    print("test_kb_ingest_blocks_null_byte_symlink_escape_and_ipv6_mapped_ssrf passed!")
+
+
 async def main():
     test_multimodal_extract_text()
     test_symlink_confinement_in_execute_tool()
     test_git_clone_rejects_option_injection()
     test_ssrf_guard_blocks_internal_targets()
     test_embedded_inline_secrets_blocked()
+    await test_build_subprocess_strips_secrets_and_blocks_git_escape()
+    await test_kb_ingest_blocks_null_byte_symlink_escape_and_ipv6_mapped_ssrf()
     await test_non_streaming_user_request_not_hijacked_when_warm()
     await test_router_wol_lock_prevents_duplicate_wake()
     await test_router_ssh_uses_exec_not_shell()

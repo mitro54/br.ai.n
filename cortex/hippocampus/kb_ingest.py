@@ -35,7 +35,9 @@ _SENSITIVE_EXTS = frozenset({".pem", ".key", ".p12", ".pfx", ".kdbx"})
 
 
 def assert_safe_ingest_path(path: Path) -> None:
-    """Reject sensitive system directories and credential/secret filenames from KB ingestion."""
+    """Reject sensitive system directories, null bytes, and credential/secret filenames from KB ingestion."""
+    if "\x00" in str(path):
+        raise PermissionError("Refused to ingest path containing null byte.")
     resolved = path.expanduser().resolve()
     as_posix = resolved.as_posix()
     for prefix in _BLOCKED_SYSTEM_PREFIXES:
@@ -72,6 +74,8 @@ def _validate_public_url(url: str) -> str:
     for info in infos:
         ip_str = info[4][0]
         ip_obj = ipaddress.ip_address(ip_str)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
         if (
             ip_obj.is_private
             or ip_obj.is_loopback
@@ -156,8 +160,11 @@ def ingest_local_directory(
             if fpath.suffix.lower() not in _ALLOWED_TEXT_EXTS:
                 continue
             try:
-                assert_safe_ingest_path(fpath)
-            except PermissionError:
+                resolved_file = fpath.resolve()
+                if os.path.commonpath([str(root), str(resolved_file)]) != str(root):
+                    continue  # Skip symlinks escaping the ingested directory root
+                assert_safe_ingest_path(resolved_file)
+            except (PermissionError, ValueError, OSError):
                 continue
             rel = str(fpath.relative_to(root))
             entry = ingest_local_file(

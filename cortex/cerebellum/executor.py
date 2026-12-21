@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -70,8 +71,23 @@ ALLOWED_EXECUTABLES = frozenset({
 
 # Disallowed destructive git/system subcommands or flags
 BLOCKED_SUBCOMMANDS = {
-    "git": frozenset({"push", "remote", "config", "credential"}),
+    "git": frozenset({"push", "remote", "config", "credential", "clean"}),
 }
+_BLOCKED_GIT_FLAGS = frozenset({"-c", "--config", "--exec-path", "--upload-pack", "--git-dir", "--work-tree"})
+_SENSITIVE_SUBPROCESS_ENV_RE = re.compile(
+    r"(API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|^AWS_|^TELEGRAM_|^WAKER_|^HUMAN_BUS_|^OPENWEBUI_API)",
+    re.IGNORECASE,
+)
+
+
+def _sanitized_build_env(project_dir: Path) -> dict[str, str]:
+    """Build a subprocess environment stripped of Desktop `.env` secrets & API tokens."""
+    cmd_env = {k: v for k, v in os.environ.items() if not _SENSITIVE_SUBPROCESS_ENV_RE.search(k)}
+    src_dir = project_dir / "src"
+    if src_dir.is_dir():
+        existing_pp = cmd_env.get("PYTHONPATH", "")
+        cmd_env["PYTHONPATH"] = f"{src_dir}:{existing_pp}" if existing_pp else str(src_dir)
+    return cmd_env
 
 # Pluggable LLM callback signature for dependency injection in tests:
 # async def llm_fn(messages, tools, decision) -> OpenAI chat.completion dict
@@ -151,7 +167,29 @@ async def run_safe_project_command(
                 "output": f"Executable '{exe}' is not in the build command allowlist ({', '.join(sorted(ALLOWED_EXECUTABLES))}).",
             }
         blocked_subs = BLOCKED_SUBCOMMANDS.get(exe)
-        if blocked_subs and len(argv) > 1 and argv[1] in blocked_subs:
+        if exe == "git":
+            for arg in argv[1:]:
+                if arg in _BLOCKED_GIT_FLAGS or arg.startswith(("--config=", "--exec-path=", "--upload-pack=", "--git-dir=", "--work-tree=")):
+                    return {
+                        "ok": False,
+                        "returncode": 1,
+                        "output": f"Flag '{arg}' is not permitted for git during automated builds.",
+                    }
+            # Find first non-option git subcommand
+            git_sub = next((a for a in argv[1:] if not a.startswith("-")), "")
+            if blocked_subs and git_sub in blocked_subs:
+                return {
+                    "ok": False,
+                    "returncode": 1,
+                    "output": f"Subcommand 'git {git_sub}' is not permitted during automated builds.",
+                }
+            if git_sub == "reset" and any(a in ("--hard", "--merge") for a in argv[1:]):
+                return {
+                    "ok": False,
+                    "returncode": 1,
+                    "output": "Subcommand 'git reset --hard/--merge' is not permitted during automated builds.",
+                }
+        elif blocked_subs and len(argv) > 1 and argv[1] in blocked_subs:
             return {
                 "ok": False,
                 "returncode": 1,
@@ -160,11 +198,7 @@ async def run_safe_project_command(
 
         proc = None
         try:
-            cmd_env = os.environ.copy()
-            src_dir = pdir / "src"
-            if src_dir.is_dir():
-                existing_pp = cmd_env.get("PYTHONPATH", "")
-                cmd_env["PYTHONPATH"] = f"{src_dir}:{existing_pp}" if existing_pp else str(src_dir)
+            cmd_env = _sanitized_build_env(pdir)
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=str(pdir),
