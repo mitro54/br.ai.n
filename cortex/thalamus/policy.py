@@ -63,13 +63,34 @@ def resolve_route(
     force_paid: bool = False,
     escalated: bool = False,
     preferred_provider: str | None = None,
+    resource_profile: str | None = None,
 ) -> RouteDecision:
-    """Decide whether `subsystem` should execute locally or on a paid provider, honoring per-subsystem models."""
+    """Decide whether `subsystem` should execute locally or on a paid provider, honoring per-subsystem models.
+
+    When attached to `hu.ma.n`, `resource_profile` (`dedicated` | `shared_work` | `cloud_only`)
+    automatically scales model selection to avoid stealing GPU VRAM from active user workloads.
+    """
+    cfg = get_config()
     tier = get_policy_tier(subsystem)
     override = get_subsystem_model_override(subsystem)
+    profile = (resource_profile or "dedicated").strip().lower()
 
-    wants_paid = force_paid or tier == "paid_only" or (tier == "auto_escalate" and escalated)
+    wants_paid = (
+        force_paid
+        or tier == "paid_only"
+        or (tier == "auto_escalate" and escalated)
+        or profile == "cloud_only"
+        or (profile == "shared_work" and tier == "auto_escalate")
+    )
     if not wants_paid:
+        if profile == "shared_work":
+            return RouteDecision(
+                subsystem=subsystem,
+                target="local",
+                tier=tier,
+                model=cfg.models.router_model,
+                reason="resource_profile=shared_work_light_local",
+            )
         return RouteDecision(
             subsystem=subsystem,
             target="local",
@@ -81,11 +102,12 @@ def resolve_route(
     effective_provider = preferred_provider or (override.paid_provider or None)
     resolved = resolve_active_paid_provider(preferred=effective_provider)
     if resolved is None:
+        fallback_local = cfg.models.router_model if profile in ("shared_work", "cloud_only") else (override.local_model or None)
         return RouteDecision(
             subsystem=subsystem,
             target="local",
             tier=tier,
-            model=override.local_model or None,
+            model=fallback_local,
             reason="paid_unavailable_fallback_to_local",
         )
 
@@ -93,12 +115,13 @@ def resolve_route(
     try:
         spend_tracker.check_budget(provider_name, pcfg)
     except BudgetExceededError as e:
+        fallback_local = cfg.models.router_model if profile in ("shared_work", "cloud_only") else (override.local_model or None)
         return RouteDecision(
             subsystem=subsystem,
             target="local",
             tier=tier,
             provider_name=provider_name,
-            model=override.local_model or None,
+            model=fallback_local,
             reason=f"budget_exceeded_fallback_to_local ({e})",
         )
 
@@ -107,7 +130,16 @@ def resolve_route(
         if (override.paid_model and (not override.paid_provider or override.paid_provider == provider_name))
         else get_effective_default_model(provider_name, pcfg)
     )
-    reason = "explicit_paid_override" if force_paid else ("escalated" if escalated else "policy=paid_only")
+    if force_paid:
+        reason = "explicit_paid_override"
+    elif profile == "cloud_only":
+        reason = "resource_profile=cloud_only"
+    elif profile == "shared_work" and tier == "auto_escalate":
+        reason = "resource_profile=shared_work_paid_offload"
+    elif escalated:
+        reason = "escalated"
+    else:
+        reason = "policy=paid_only"
     return RouteDecision(
         subsystem=subsystem,
         target="paid",

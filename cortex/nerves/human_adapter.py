@@ -1,0 +1,343 @@
+"""Zero-config `hu.ma.n` Organ Protocol adapter for `br.ai.n` (`cortex/nerves/human_adapter.py`).
+
+Design guarantees:
+- Zero hard dependency on `hu.ma.n`: `br.ai.n` runs completely standalone when no
+  `hu.ma.n` Body is active (silent `standalone` mode, zero log spam, zero config).
+- Zero-config auto-attach: watches `$XDG_RUNTIME_DIR/human/body.sock` (Linux/WSL2)
+  or loopback `http://127.0.0.1:7700` (+ local key / `HUMAN_BUS_TOKEN` / `HUMAN_BODY_URL`),
+  attaches live the instant `hu.ma.n` starts, streams heartbeats, caches Live
+  Proprioception & Resource Profile (`dedicated` / `shared_work` / `cloud_only`),
+  and falls back smoothly to `standalone` if `hu.ma.n` stops.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import platform
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from cortex import __version__
+from cortex.prefrontal.config import get_config
+from cortex.prefrontal.state import state
+
+logger = logging.getLogger("Bob-HumanAdapter")
+
+_SELF_STATE_MARKER = "[hu.ma.n SELF-STATE]"
+
+
+def _default_socket_path() -> Path:
+    override = os.environ.get("HUMAN_BODY_SOCKET", "").strip()
+    if override:
+        return Path(override)
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return Path(xdg) / "human" / "body.sock"
+    if platform.system() == "Windows":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home())
+        return Path(local_app) / "human" / "run" / "body.sock"
+    return Path(f"/tmp/human-{os.getuid()}/body.sock")
+
+
+def _read_local_bus_token() -> str:
+    env_tok = os.environ.get("HUMAN_BUS_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    override = os.environ.get("HUMAN_LOCAL_KEY_PATH", "").strip()
+    if override:
+        key_path = Path(override)
+    elif platform.system() == "Windows":
+        app_data = os.environ.get("APPDATA") or str(Path.home())
+        key_path = Path(app_data) / "human" / "local.key"
+    else:
+        xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+        base = Path(xdg_cfg) if xdg_cfg else Path.home() / ".config"
+        key_path = base / "human" / "local.key"
+    if key_path.is_file():
+        return key_path.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def _detect_display_mode() -> str:
+    if platform.system().lower() == "windows":
+        return "windows"
+    if os.environ.get("WAYLAND_DISPLAY", "").strip():
+        return "wayland"
+    if os.environ.get("DISPLAY", "").strip():
+        return "x11"
+    return "headless"
+
+
+class HumanOrganAdapter:
+    """Zero-config lifecycle adapter connecting `br.ai.n` to an active `hu.ma.n` Body."""
+
+    def __init__(
+        self,
+        *,
+        socket_path: Path | None = None,
+        http_url: str | None = None,
+        bus_token: str | None = None,
+        probe_interval_s: float = 5.0,
+        heartbeat_interval_s: float = 5.0,
+        asgi_app: Any | None = None,
+    ) -> None:
+        self._socket_path = socket_path
+        self._http_url = http_url
+        self._bus_token = bus_token
+        self._probe_interval_s = probe_interval_s
+        self._heartbeat_interval_s = heartbeat_interval_s
+        self._asgi_app = asgi_app
+
+        self.mode: str = "standalone"  # "standalone" | "attached"
+        self.last_proprioception: dict[str, Any] | None = None
+        self.last_proprioception_prompt: str = ""
+        self.last_sync_ts: float = 0.0
+        self._loop_task: asyncio.Task[None] | None = None
+        self._stop_event = asyncio.Event()
+
+    def _organ_id(self) -> str:
+        cfg = get_config()
+        return f"brain-{cfg.node.role}"
+
+    def build_manifest(self) -> dict[str, Any]:
+        """Build the `human-protocol` OrganManifest describing `br.ai.n`."""
+        cfg = get_config()
+        organ_id = self._organ_id()
+        return {
+            "organ_id": organ_id,
+            "organ_type": "brain",
+            "version": __version__,
+            "protocol_version": "1.0",
+            "host": cfg.node.role,
+            "endpoint_url": f"http://127.0.0.1:{cfg.node.port}",
+            "scaling": "singleton",
+            "footprint": {
+                "ram_mb": 2048,
+                "vram_mb": 16384,
+                "cpu_weight": 1.0,
+                "needs_gui": False,
+            },
+            "display_mode": _detect_display_mode(),
+            "capabilities": [
+                {
+                    "name": "cognition.chat",
+                    "description": "Local & paid LLM chat orchestration, triage, and tool calling",
+                    "risk": "low_impact",
+                },
+                {
+                    "name": "cognition.plan",
+                    "description": "Editable Action Plan & architecture design",
+                    "risk": "read_only",
+                },
+                {
+                    "name": "cognition.build",
+                    "description": "Checkpointed, pauseable build runner & multi-agent swarms",
+                    "risk": "sandbox",
+                },
+                {
+                    "name": "memory.kb",
+                    "description": "Unified FTS5 Knowledge Base (skills, tools, subagents, docs)",
+                    "risk": "low_impact",
+                },
+            ],
+            "metadata": {
+                "source_of_truth": cfg.node.source_of_truth,
+                "default_expert": cfg.models.default_expert,
+                "router_model": cfg.models.router_model,
+            },
+        }
+
+    def _build_client(self) -> httpx.AsyncClient | None:
+        token = self._bus_token if self._bus_token is not None else _read_local_bus_token()
+        headers: dict[str, str] = {"X-Human-Organ-Id": self._organ_id()}
+        if token:
+            headers["X-Human-Bus-Token"] = token
+
+        if self._asgi_app is not None:
+            return httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self._asgi_app),
+                base_url="http://human.test",
+                headers=headers,
+                timeout=5.0,
+            )
+
+        explicit_url = (self._http_url or os.environ.get("HUMAN_BODY_URL", "")).strip()
+        if explicit_url:
+            return httpx.AsyncClient(base_url=explicit_url.rstrip("/"), headers=headers, timeout=5.0)
+
+        if platform.system() != "Windows":
+            sock = self._socket_path or _default_socket_path()
+            if sock.exists():
+                return httpx.AsyncClient(
+                    transport=httpx.AsyncHTTPTransport(uds=str(sock)),
+                    base_url="http://human.local",
+                    headers=headers,
+                    timeout=5.0,
+                )
+
+        # Avoid noisy loopback probes unless a local key/token is present
+        if not token:
+            return None
+        return httpx.AsyncClient(base_url="http://127.0.0.1:7700", headers=headers, timeout=3.0)
+
+    def _reset_to_standalone(self) -> None:
+        if self.mode != "standalone":
+            logger.info("hu.ma.n Body unavailable — br.ai.n running in standalone mode.")
+        self.mode = "standalone"
+        self.last_proprioception = None
+        self.last_proprioception_prompt = ""
+
+    async def try_attach(self) -> bool:
+        """Attempt one zero-config attachment handshake; stays quietly standalone if absent."""
+        client = self._build_client()
+        if client is None:
+            self._reset_to_standalone()
+            return False
+        manifest = self.build_manifest()
+        try:
+            async with client:
+                resp = await client.post("/v1/organs/attach", json=manifest)
+                if resp.status_code == 200:
+                    if self.mode != "attached":
+                        logger.info("Attached br.ai.n (%s) to active hu.ma.n Body.", manifest["organ_id"])
+                    self.mode = "attached"
+                    await self._refresh_proprioception_with_client(client)
+                    return True
+        except (httpx.HTTPError, OSError):
+            pass
+        self._reset_to_standalone()
+        return False
+
+    async def _refresh_proprioception_with_client(self, client: httpx.AsyncClient) -> None:
+        try:
+            r_json = await client.get("/v1/proprioception")
+            if r_json.status_code == 200:
+                self.last_proprioception = r_json.json()
+                self.last_sync_ts = time.time()
+            r_prompt = await client.get("/v1/proprioception?format=prompt")
+            if r_prompt.status_code == 200:
+                self.last_proprioception_prompt = r_prompt.text.strip()
+        except (httpx.HTTPError, OSError, ValueError):
+            pass
+
+    async def send_heartbeat(self) -> bool:
+        """Send liveness/busy telemetry and refresh Live Proprioception."""
+        client = self._build_client()
+        if client is None:
+            self._reset_to_standalone()
+            return False
+        payload = {
+            "organ_id": self._organ_id(),
+            "ts": time.time(),
+            "healthy": True,
+            "busy": state.gpu_lock.locked(),
+            "active_tasks": 1 if state.gpu_lock.locked() else 0,
+            "display_mode": _detect_display_mode(),
+        }
+        try:
+            async with client:
+                resp = await client.post("/v1/organs/heartbeat", json=payload)
+                if resp.status_code == 200:
+                    await self._refresh_proprioception_with_client(client)
+                    return True
+                if resp.status_code == 404:
+                    # Body restarted — re-attach transparently
+                    return await self.try_attach()
+        except (httpx.HTTPError, OSError):
+            pass
+        self._reset_to_standalone()
+        return False
+
+    async def detach(self, reason: str = "shutdown") -> None:
+        """Cleanly detach from the Body on shutdown (safe no-op when standalone)."""
+        if self.mode != "attached":
+            return
+        client = self._build_client()
+        if client is not None:
+            with contextlib.suppress(httpx.HTTPError, OSError):
+                async with client:
+                    await client.post(
+                        f"/v1/organs/{self._organ_id()}/detach",
+                        json={"reason": reason},
+                    )
+        self._reset_to_standalone()
+
+    def current_resource_profile(self) -> str | None:
+        """Return active `hu.ma.n` ResourceProfile (`dedicated` | `shared_work` | `cloud_only`), or None standalone."""
+        if self.mode != "attached" or not isinstance(self.last_proprioception, dict):
+            return None
+        profile = self.last_proprioception.get("resource_profile")
+        return str(profile) if profile else None
+
+    def get_proprioception_prompt(self) -> str:
+        """Return compact `[hu.ma.n SELF-STATE]` block when attached, or empty string when standalone."""
+        if self.mode != "attached":
+            return ""
+        return self.last_proprioception_prompt
+
+    def inject_proprioception(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Non-destructively inject Live Proprioception into the system prompt when attached to `hu.ma.n`."""
+        block = self.get_proprioception_prompt()
+        if not block or not messages:
+            return messages
+        # Prevent duplicate injection if already present
+        for m in messages:
+            if m.get("role") == "system" and isinstance(m.get("content"), str) and _SELF_STATE_MARKER in m["content"]:
+                return messages
+
+        updated = [dict(m) for m in messages]
+        if updated[0].get("role") == "system" and isinstance(updated[0].get("content"), str):
+            updated[0]["content"] = f"{updated[0]['content'].rstrip()}\n\n{block}"
+        else:
+            updated.insert(0, {"role": "system", "content": block})
+        return updated
+
+    def status_snapshot(self) -> dict[str, Any]:
+        """Return sanitized `hu.ma.n` connection state for `/api/v1/control/body`."""
+        return {
+            "mode": self.mode,
+            "attached": self.mode == "attached",
+            "resource_profile": self.current_resource_profile() or "standalone",
+            "last_sync_ts": self.last_sync_ts or None,
+            "proprioception": self.last_proprioception,
+        }
+
+    async def start_background(self) -> None:
+        if os.environ.get("HUMAN_DISABLE_AUTO_ATTACH", "").strip().lower() in ("1", "true", "yes"):
+            return
+        if self._loop_task is not None and not self._loop_task.done():
+            return
+        self._stop_event.clear()
+        self._loop_task = asyncio.create_task(self._lifecycle_loop(), name="brain-human-adapter")
+
+    async def stop_background(self) -> None:
+        self._stop_event.set()
+        if self._loop_task is not None:
+            self._loop_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._loop_task
+            self._loop_task = None
+        await self.detach(reason="brain_shutdown")
+
+    async def _lifecycle_loop(self) -> None:
+        while not self._stop_event.is_set():
+            if self.mode == "attached":
+                ok = await self.send_heartbeat()
+                wait_s = self._heartbeat_interval_s if ok else self._probe_interval_s
+            else:
+                attached = await self.try_attach()
+                wait_s = self._heartbeat_interval_s if attached else self._probe_interval_s
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=wait_s)
+            except TimeoutError:
+                continue
+
+
+# Process-wide singleton used by `cortex.app`, `cortex.nerves.chat`, and `cortex.nerves.control.host`
+human_adapter = HumanOrganAdapter()

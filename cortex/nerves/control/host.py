@@ -15,6 +15,7 @@ from cortex.brainstem.scanner import scan_hardware_and_models
 from cortex.brainstem.status import get_node_status
 from cortex.cerebellum import runner
 from cortex.cerebellum.pipeline import is_pipeline_active
+from cortex.nerves.human_adapter import human_adapter
 from cortex.prefrontal.config import get_config, save_config
 from cortex.prefrontal.secrets import assert_no_inline_secrets
 from cortex.synapses.registry import (
@@ -181,3 +182,9 @@ async def control_hardware_scan():
     """Scan GPU VRAM, RAM, and GGUF models to recommend safe ctx_size & KV settings."""
     report = await scan_hardware_and_models()
     return JSONResponse(content=report)
+
+
+@router.get("/body")
+async def control_human_body_status():
+    """Return `br.ai.n`'s zero-config `hu.ma.n` Body connection state (standalone vs attached)."""
+    return JSONResponse(content=human_adapter.status_snapshot())

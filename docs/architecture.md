@@ -157,6 +157,7 @@ Thin boundary layer translating HTTP, SSE, and Telegram messages into calls agai
 | `chat.py` | OpenAI (`/v1/chat/completions`, `/v1/models`) and Ollama (`/api/chat`, `/api/tags`, `/api/show`) endpoints, plus inline chat slash/bang commands (`!build`, `!doctor`, etc.). |
 | `tools.py` | Native chat tool definitions and multi-hop tool execution loop (workspace reads, web/KB lookups, image generation handoff to ComfyUI). |
 | `doctor.py` | `!doctor` diagnostic command inspecting GPU, VRAM, services, and workspace health. |
+| `human_adapter.py` | Optional zero-config `hu.ma.n` Organ Protocol adapter (runs silently standalone when absent; auto-attaches over `body.sock` / loopback HTTP when active, caches Live Proprioception & Resource Profiles). |
 | `internal.py` | Internal lifecycle endpoints (`/health`, `/v1/shutdown_expert`, `/internal/model/*`). |
 | `telegram_bot.py` | Always-on Pi-hosted Telegram bot with strict numeric user-ID allowlist, model switching (`/models`, `/model`), Open WebUI synced chats (`/chats`, `/chat`, `/new`), host controls (`/wake`, `/screen`, `/shutdown`), build controls, and proactive checkpoint notifications. |
 | `control/__init__.py` | Composes the `/api/v1/control/*` API from 6 focused domain sub-routers: |

@@ -29,6 +29,7 @@ from cortex.hippocampus.workspace import (
     parse_file_mentions,
 )
 from cortex.nerves.doctor import handle_doctor_command
+from cortex.nerves.human_adapter import human_adapter
 from cortex.nerves.tools import handle_agentic_request
 from cortex.prefrontal.state import state
 from cortex.synapses.llamacpp import provider_load, stop_llamacpp_server
@@ -600,14 +601,20 @@ async def proxy_ollama(request: Request):
         if has_vision_input
         else ("chat_coding" if (state.expert_mode == "coding" or "!code" in prompt_lower or get_bound_project_dir(messages)) else "chat_general")
     )
+    active_resource_profile = human_adapter.current_resource_profile()
     explicit_paid_cfg = await resolve_dropdown_model(requested_model) if (is_explicit_model and not is_background_task) else None
     is_paid_bang = (not is_background_task) and any(kw in prompt_lower for kw in ("!paid", "!escalate"))
     auto_paid_decision = (
-        resolve_route(active_chat_subsystem)
+        resolve_route(active_chat_subsystem, resource_profile=active_resource_profile)
         if (not is_explicit_model and not is_background_task and not is_paid_bang)
         else None
     )
     use_auto_paid = auto_paid_decision is not None and auto_paid_decision.target == "paid"
+
+    # Inject compact `[hu.ma.n SELF-STATE]` block when attached to an active `hu.ma.n` Body (no-op standalone)
+    if not is_background_task:
+        messages = human_adapter.inject_proprioception(messages)
+        body["messages"] = messages
 
     if (explicit_paid_cfg and explicit_paid_cfg.get("provider") == "paid") or is_paid_bang or use_auto_paid:
         paid_provider_name: str | None = None
@@ -692,6 +699,16 @@ async def proxy_ollama(request: Request):
                 f"Dropdown selection '{requested_model}' -> {target_model} ({target_config.get('provider', 'ollama')})"
             )
 
+        elif (
+            active_resource_profile == "shared_work"
+            and auto_paid_decision is not None
+            and auto_paid_decision.target == "local"
+            and auto_paid_decision.model == ROUTER_MODEL
+            and not is_explicit_model
+        ):
+            target_model = ROUTER_MODEL
+            target_config = ROUTER_CONFIG
+            logger.info("hu.ma.n shared_work profile active: Routing to lightweight Router model to preserve user VRAM.")
         elif is_router_forwarded:
             target_config = default_expert_cfg
             target_model = default_expert_model

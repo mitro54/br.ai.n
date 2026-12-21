@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from cortex.brainstem import vram
 from cortex.nerves import chat, control, internal
+from cortex.nerves.human_adapter import human_adapter
 from cortex.prefrontal.config import REPO_ROOT, get_config
 from cortex.prefrontal.state import state
 from cortex.synapses.catalog import refresh_all_provider_catalogs
@@ -33,9 +34,11 @@ async def lifespan(app: FastAPI):
     state.last_comfy_history_count = await vram.get_comfy_history_count()
     cleanup_task = asyncio.create_task(vram.periodic_cleanup())
     catalog_task = asyncio.create_task(refresh_all_provider_catalogs(force=False))
+    await human_adapter.start_background()
 
     yield
 
+    await human_adapter.stop_background()
     cleanup_task.cancel()
     catalog_task.cancel()
     await state.http_client.aclose()
