@@ -308,6 +308,32 @@ class HumanOrganAdapter:
             "proprioception": self.last_proprioception,
         }
 
+    async def invoke_organ_capability(
+        self,
+        capability: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        turn_id: str | None = None,
+        timeout_s: float = 60.0,
+    ) -> dict[str, Any]:
+        """Invoke any attached `hu.ma.n` organ capability live over the Body RPC Push Bus."""
+        client = self._build_client()
+        if client is None:
+            raise RuntimeError("hu.ma.n Body is not reachable (br.ai.n is running standalone).")
+        body_req: dict[str, Any] = {
+            "payload": payload or {},
+            "timeout_s": timeout_s,
+        }
+        if turn_id:
+            body_req["turn_id"] = turn_id
+        async with client:
+            resp = await client.post(f"/v1/capabilities/{capability}/invoke", json=body_req, timeout=timeout_s + 5.0)
+            if resp.status_code == 403:
+                raise PermissionError(resp.json().get("detail", "Blocked by hu.ma.n Immune Taint Gate."))
+            if resp.status_code != 200:
+                raise RuntimeError(f"hu.ma.n invoke '{capability}' failed ({resp.status_code}): {resp.text[:240]}")
+            return resp.json()
+
     async def start_background(self) -> None:
         if os.environ.get("HUMAN_DISABLE_AUTO_ATTACH", "").strip().lower() in ("1", "true", "yes"):
             return

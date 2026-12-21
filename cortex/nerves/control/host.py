@@ -188,3 +188,24 @@ async def control_hardware_scan():
 async def control_human_body_status():
     """Return `br.ai.n`'s zero-config `hu.ma.n` Body connection state (standalone vs attached)."""
     return JSONResponse(content=human_adapter.status_snapshot())
+
+
+@router.post("/body/invoke")
+async def control_human_body_invoke(request: Request):
+    """Invoke an attached `hu.ma.n` organ capability live via the Body RPC Push Bus."""
+    body = await request.json()
+    capability = str(body.get("capability", "")).strip()
+    if not capability:
+        return JSONResponse(status_code=400, content={"error": "Missing 'capability'."})
+    try:
+        res = await human_adapter.invoke_organ_capability(
+            capability,
+            payload=body.get("payload") or {},
+            turn_id=body.get("turn_id"),
+            timeout_s=float(body.get("timeout_s", 60.0)),
+        )
+        return JSONResponse(content=res)
+    except PermissionError as exc:
+        return JSONResponse(status_code=403, content={"error": str(exc)})
+    except RuntimeError as exc:
+        return JSONResponse(status_code=503, content={"error": str(exc)})
