@@ -21,6 +21,36 @@ from cortex.prefrontal.state import state
 logger = logging.getLogger("Bob-Orchestrator")
 
 
+def get_human_tool_definitions() -> list[dict]:
+    """OpenAI-compatible tool definitions allowing chat models to invoke attached `hu.ma.n` organs."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "human_body_status",
+                "description": "Inspect live hu.ma.n Body status, attached organs, active capabilities, and user preferences (hometown, preferred reply language).",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "human_invoke_organ",
+                "description": "Invoke an attached hu.ma.n organ capability (e.g. motor.browser, motor.pip_desktop, vision.ring_buffer, audio.speak, comms.notify_owner).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "capability": {"type": "string"},
+                        "payload": {"type": "object"},
+                        "turn_id": {"type": "string"},
+                    },
+                    "required": ["capability"],
+                },
+            },
+        },
+    ]
+
+
 async def execute_tool_async(name: str, args: dict, project_dir: str) -> str:
     """Async tool dispatcher supporting `hu.ma.n` organ RPC tools alongside local workspace tools."""
     if name == "human_body_status":
@@ -127,14 +157,18 @@ async def handle_agentic_request(
     lock: asyncio.Lock,
     backend_is_ollama: bool = True,
 ):
-    """Handle a tool-enabled request by recursively executing tools and re-running the LLM."""
-    max_hops = 4
+    """Handle a tool-enabled request with multi-site hop budget and anti-death-spiral circuit breaker."""
+    max_hops = 10
+    max_wall_s = 120.0
+    started_at = time.monotonic()
     current_hops = 0
+    consecutive_errors = 0
+    failed_call_counts: dict[str, int] = {}
 
     original_messages = body.get("messages", [])
     response_is_native = backend_is_ollama and is_native
 
-    while current_hops < max_hops:
+    while current_hops < max_hops and (time.monotonic() - started_at) < max_wall_s:
         current_hops += 1
         logger.info(f"Agentic Loop: Hop {current_hops}/{max_hops}")
 
@@ -177,7 +211,19 @@ async def handle_agentic_request(
                         args = {}
 
                 logger.info(f"Executing Tool: {name}({args})")
-                result = await execute_tool_async(name, args, project_dir)
+                call_sig = f"{name}:{json.dumps(args, sort_keys=True, default=str)[:200]}"
+                if failed_call_counts.get(call_sig, 0) >= 2:
+                    result = (
+                        f"ANTI-DEATH-SPIRAL GUARD: Tool `{name}` already failed twice with the same arguments. "
+                        "Stop retrying and honestly report the failure or ask the user for guidance."
+                    )
+                else:
+                    result = await execute_tool_async(name, args, project_dir)
+                    if result.startswith(("Error:", "Blocked by hu.ma.n")):
+                        consecutive_errors += 1
+                        failed_call_counts[call_sig] = failed_call_counts.get(call_sig, 0) + 1
+                    else:
+                        consecutive_errors = 0
 
                 tool_msg = (
                     {
@@ -190,6 +236,15 @@ async def handle_agentic_request(
                     else {"role": "tool", "content": result}
                 )
                 original_messages.append(tool_msg)
+
+            if consecutive_errors >= 3:
+                original_messages.append(
+                    {
+                        "role": "user",
+                        "content": "Multiple consecutive tool calls failed. Stop calling tools, admit failure honestly, and explain what went wrong.",
+                    }
+                )
+                body.pop("tools", None)
 
             body["messages"] = original_messages
 
