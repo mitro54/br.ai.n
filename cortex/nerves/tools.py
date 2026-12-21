@@ -15,9 +15,35 @@ from fastapi.responses import JSONResponse
 import mover
 from cortex.cerebellum.pipeline import latest_builder_container
 from cortex.hippocampus.workspace import resolve_confined_path
+from cortex.nerves.human_adapter import human_adapter
 from cortex.prefrontal.state import state
 
 logger = logging.getLogger("Bob-Orchestrator")
+
+
+async def execute_tool_async(name: str, args: dict, project_dir: str) -> str:
+    """Async tool dispatcher supporting `hu.ma.n` organ RPC tools alongside local workspace tools."""
+    if name == "human_body_status":
+        return json.dumps(human_adapter.status_snapshot(), ensure_ascii=False)
+
+    if name == "human_invoke_organ":
+        capability = str(args.get("capability", "")).strip()
+        if not capability:
+            return "Error: human_invoke_organ requires a non-empty 'capability'."
+        try:
+            res = await human_adapter.invoke_organ_capability(
+                capability,
+                payload=args.get("payload") if isinstance(args.get("payload"), dict) else {},
+                turn_id=args.get("turn_id"),
+                timeout_s=float(args.get("timeout_s", 60.0)),
+            )
+            return json.dumps(res, ensure_ascii=False)[:6000]
+        except PermissionError as exc:
+            return f"Blocked by hu.ma.n Immune Gate (403): {exc}"
+        except Exception as exc:  # noqa: BLE001
+            return f"Error invoking hu.ma.n capability '{capability}': {exc}"
+
+    return execute_tool(name, args, project_dir)
 
 
 def execute_tool(name: str, args: dict, project_dir: str) -> str:
@@ -151,7 +177,7 @@ async def handle_agentic_request(
                         args = {}
 
                 logger.info(f"Executing Tool: {name}({args})")
-                result = execute_tool(name, args, project_dir)
+                result = await execute_tool_async(name, args, project_dir)
 
                 tool_msg = (
                     {

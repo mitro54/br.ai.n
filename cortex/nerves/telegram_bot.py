@@ -49,6 +49,66 @@ def parse_allowed_ids(raw: str | None) -> set[int]:
     return ids
 
 
+async def send_telegram_notification(
+    text: str = "",
+    *,
+    audio_bytes: bytes | None = None,
+    voice_filename: str = "hu_ma_n.ogg",
+    token: str | None = None,
+    chat_ids: set[int] | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Push a proactive text message and/or playable voice note to authorized owner Telegram chats.
+
+    Reads `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS` strictly from `.env`.
+    """
+    load_env_once()
+    tok = (token if token is not None else resolve_secret("TELEGRAM_BOT_TOKEN")) or ""
+    targets = (
+        chat_ids
+        if chat_ids is not None
+        else parse_allowed_ids(resolve_secret("TELEGRAM_ALLOWED_USER_IDS"))
+    )
+    if not tok:
+        return {"ok": False, "sent": 0, "error": "TELEGRAM_BOT_TOKEN is not configured in .env."}
+    if not targets:
+        return {"ok": False, "sent": 0, "error": "TELEGRAM_ALLOWED_USER_IDS is empty in .env."}
+    if not text.strip() and not audio_bytes:
+        return {"ok": False, "sent": 0, "error": "Provide either non-empty 'text' or 'audio_bytes'."}
+
+    base = f"https://api.telegram.org/bot{tok}"
+    sent = 0
+    errors: list[str] = []
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=20.0)
+    try:
+        for cid in sorted(targets):
+            if text.strip():
+                r_txt = await client.post(
+                    f"{base}/sendMessage",
+                    json={"chat_id": cid, "text": text.strip()[:MAX_TELEGRAM_MSG_LEN]},
+                )
+                if r_txt.status_code == 200:
+                    sent += 1
+                else:
+                    errors.append(f"chat {cid} text HTTP {r_txt.status_code}")
+            if audio_bytes:
+                r_voice = await client.post(
+                    f"{base}/sendVoice",
+                    data={"chat_id": str(cid), "caption": text.strip()[:200] if text.strip() else ""},
+                    files={"voice": (voice_filename, audio_bytes, "audio/ogg")},
+                )
+                if r_voice.status_code == 200:
+                    sent += 1
+                else:
+                    errors.append(f"chat {cid} voice HTTP {r_voice.status_code}")
+    finally:
+        if owns_client:
+            await client.aclose()
+
+    return {"ok": sent > 0 and not errors, "sent": sent, "targets": len(targets), "errors": errors}
+
+
 class BrainTelegramBot:
     """Async Telegram Bot API long-polling client + build update notifier."""
 

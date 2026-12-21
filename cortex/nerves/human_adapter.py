@@ -145,6 +145,11 @@ class HumanOrganAdapter:
                     "description": "Unified FTS5 Knowledge Base (skills, tools, subagents, docs)",
                     "risk": "low_impact",
                 },
+                {
+                    "name": "comms.notify_owner",
+                    "description": "Send proactive Telegram text or voice note updates to authorized owner chats",
+                    "risk": "low_impact",
+                },
             ],
             "metadata": {
                 "source_of_truth": cfg.node.source_of_truth,

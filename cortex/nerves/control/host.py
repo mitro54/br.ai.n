@@ -209,3 +209,38 @@ async def control_human_body_invoke(request: Request):
         return JSONResponse(status_code=403, content={"error": str(exc)})
     except RuntimeError as exc:
         return JSONResponse(status_code=503, content={"error": str(exc)})
+
+
+@router.post("/notify/telegram")
+async def control_notify_telegram(request: Request):
+    """Send a proactive text message and/or synthesized voice note to the owner via Telegram."""
+    import base64
+
+    from cortex.nerves.telegram_bot import send_telegram_notification
+
+    body = await request.json()
+    text = str(body.get("text", "")).strip()
+    speak = bool(body.get("speak", False))
+    audio_b64 = str(body.get("audio_b64", "")).strip()
+    language = str(body.get("language", "auto")).strip()
+    audio_bytes: bytes | None = base64.b64decode(audio_b64) if audio_b64 else None
+
+    if speak and audio_bytes is None and text:
+        try:
+            tts_res = await human_adapter.invoke_organ_capability(
+                "audio.speak",
+                payload={"text": text, "language": language},
+                timeout_s=30.0,
+            )
+            b64_out = str((tts_res.get("output") or {}).get("audio_b64", ""))
+            if b64_out:
+                audio_bytes = base64.b64decode(b64_out)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(status_code=503, content={"ok": False, "error": f"vo.ic.e TTS failed: {exc}"})
+
+    res = await send_telegram_notification(
+        text=text,
+        audio_bytes=audio_bytes,
+        voice_filename=str(body.get("voice_filename", "hu_ma_n.ogg")),
+    )
+    return JSONResponse(status_code=200 if res.get("ok") else 400, content=res)
