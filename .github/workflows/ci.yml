@@ -2,15 +2,21 @@ name: CI
 on: [push, pull_request]
 
 jobs:
-  test-proxy:
+  verify:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7
-    - name: Set up uv
-      uses: astral-sh/setup-uv@v10.4.2
-    - name: Install dependencies
-      run: uv sync --frozen
-    - name: Lint with Ruff
-      run: uv run ruff check .
-    - name: Run Unit Tests
-      run: uv run python -m tests.run_all
+      - uses: actions/checkout@v7
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Lint with Ruff
+        run: uv run ruff check .
+      - name: Run All Unit & Isolated E2E Test Suites
+        run: uv run python -m tests.run_all
+      - name: Verify Generated Agent Schemas Are Up To Date
+        run: |
+          uv run python scripts/generate_agent_docs.py
+          git diff --exit-code docs/schemas
+      - name: Build Documentation (Zensical)
+        run: uvx zensical build --clean --strict

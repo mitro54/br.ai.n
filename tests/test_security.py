@@ -259,11 +259,29 @@ async def test_router_ssh_uses_exec_not_shell():
     print("test_router_ssh_uses_exec_not_shell passed!")
 
 
+def test_embedded_inline_secrets_blocked():
+    from cortex.prefrontal.secrets import assert_no_inline_secrets
+
+    for payload in (
+        {"header": "Bearer sk-live-1234567890abcdef1234"},
+        {"url": "https://user:ghp_1234567890abcdefghij123456@github.com/a/b"},
+        {"note": "key=AIzaSyA1234567890abcdefghijklmno"},
+    ):
+        try:
+            assert_no_inline_secrets(payload)
+            raise AssertionError(f"Expected embedded secret rejection for {payload}")
+        except ValueError:
+            pass
+    assert_no_inline_secrets({"note": "mentions sk-prefix documentation safely"})
+    print("test_embedded_inline_secrets_blocked passed!")
+
+
 async def main():
     test_multimodal_extract_text()
     test_symlink_confinement_in_execute_tool()
     test_git_clone_rejects_option_injection()
     test_ssrf_guard_blocks_internal_targets()
+    test_embedded_inline_secrets_blocked()
     await test_non_streaming_user_request_not_hijacked_when_warm()
     await test_router_wol_lock_prevents_duplicate_wake()
     await test_router_ssh_uses_exec_not_shell()

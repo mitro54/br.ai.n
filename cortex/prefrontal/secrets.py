@@ -7,6 +7,7 @@ environment variables). `brain.toml` may only store environment variable *names*
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from pathlib import Path
@@ -35,14 +36,14 @@ _FORBIDDEN_SECRET_KEYS = frozenset({
     "private_key",
 })
 
-# Value patterns that strongly indicate a leaked raw API key / credential.
+# Value patterns that strongly indicate a leaked raw API key / credential (standalone or embedded).
 _SECRET_VALUE_PATTERNS = (
-    re.compile(r"^sk-[A-Za-z0-9_\-]{16,}$"),          # OpenAI / DeepSeek / Moonshot
-    re.compile(r"^sk-ant-[A-Za-z0-9_\-]{16,}$"),      # Anthropic
-    re.compile(r"^sk-or-v1-[A-Za-z0-9]{16,}$"),       # OpenRouter
-    re.compile(r"^AIza[0-9A-Za-z_\-]{20,}$"),         # Google / Gemini
-    re.compile(r"^gh[pousr]_[A-Za-z0-9]{20,}$"),      # GitHub tokens
-    re.compile(r"^\d{7,12}:[A-Za-z0-9_\-]{25,}$"),    # Telegram Bot tokens
+    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"),          # OpenAI / DeepSeek / Moonshot
+    re.compile(r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_\-]{16,}"),      # Anthropic
+    re.compile(r"(?<![A-Za-z0-9])sk-or-v1-[A-Za-z0-9]{16,}"),       # OpenRouter
+    re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{20,}"),         # Google / Gemini
+    re.compile(r"(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}"),      # GitHub tokens
+    re.compile(r"(?<![A-Za-z0-9])\d{7,12}:[A-Za-z0-9_\-]{25,}"),    # Telegram Bot tokens
 )
 
 
@@ -100,7 +101,7 @@ def assert_no_inline_secrets(data: Any, path: str = "") -> None:
     elif isinstance(data, str):
         stripped = data.strip()
         for pattern in _SECRET_VALUE_PATTERNS:
-            if pattern.match(stripped):
+            if pattern.search(stripped):
                 raise ValueError(
                     f"Value at '{path}' looks like a raw API key/token. "
                     "Move it to .env and store only the environment variable name in brain.toml."
@@ -164,7 +165,14 @@ def set_env_secret(
 
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".env.tmp")
-    tmp.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out_lines) + "\n")
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
     os.chmod(tmp, 0o600)
     tmp.replace(target)
     os.chmod(target, 0o600)
@@ -193,7 +201,14 @@ def clear_env_secret(
             if not (ln.lstrip().startswith(key_prefix) or ln.lstrip().startswith(f"export {key_prefix}"))
         ]
         tmp = target.with_suffix(".env.tmp")
-        tmp.write_text(("\n".join(out_lines) + "\n") if out_lines else "", encoding="utf-8")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(("\n".join(out_lines) + "\n") if out_lines else "")
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+            raise
         os.chmod(tmp, 0o600)
         tmp.replace(target)
         os.chmod(target, 0o600)

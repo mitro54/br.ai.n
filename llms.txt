@@ -25,6 +25,8 @@
 - `POST /api/chat`
 - `POST /api/show`
 - `GET /api/tags`
+- `GET /api/v1/control/body`
+- `POST /api/v1/control/body/invoke`
 - `GET, PATCH /api/v1/control/config`
 - `POST /api/v1/control/escalate`
 - `GET /api/v1/control/events`
@@ -42,6 +44,7 @@
 - `POST /api/v1/control/kb/merge`
 - `GET /api/v1/control/kb/openwebui/export`
 - `POST /api/v1/control/kb/openwebui/import`
+- `POST /api/v1/control/notify/telegram`
 - `POST /api/v1/control/owui/chat`
 - `GET /api/v1/control/owui/chats`
 - `GET /api/v1/control/owui/chats/{chat_id}`
