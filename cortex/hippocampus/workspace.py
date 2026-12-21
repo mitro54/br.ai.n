@@ -30,16 +30,18 @@ def extract_message_text(content) -> str:
 
 
 def resolve_confined_path(root_dir: str, rel_path: str) -> str | None:
-    """Resolve rel_path inside root_dir and ensure symlinks/traversal cannot escape root_dir."""
+    """Resolve rel_path inside root_dir and ensure symlinks/traversal/null-bytes cannot escape root_dir."""
     if not root_dir or rel_path is None:
         return None
-    real_root = os.path.realpath(root_dir)
-    candidate = os.path.join(real_root, rel_path) if rel_path else real_root
-    real_target = os.path.realpath(candidate)
+    if "\x00" in root_dir or "\x00" in rel_path:
+        return None
     try:
+        real_root = os.path.realpath(root_dir)
+        candidate = os.path.join(real_root, rel_path) if rel_path else real_root
+        real_target = os.path.realpath(candidate)
         if os.path.commonpath([real_root, real_target]) != real_root:
             return None
-    except ValueError:
+    except (ValueError, OSError):
         return None
     return real_target
 
