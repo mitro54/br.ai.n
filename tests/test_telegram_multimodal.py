@@ -192,6 +192,21 @@ class TestTelegramMultimodal(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(txt, "")
             self.assertIn("Unsupported document type", err)
             self.assertEqual(pick_vision_model(["Bob", "Qwen4-35B Vision"], "Bob"), "Qwen4-35B Vision")
+
+            # 5. Round 10: PDF zlib decompression bomb stays bounded (no OOM), and .env / binary-as-txt rejected
+            import zlib
+
+            bomb_stream = zlib.compress(b"(hello bomb) " * 300_000)
+            fake_pdf = b"%PDF-1.4\nstream\n" + bomb_stream + b"\nendstream\n%%EOF"
+            txt_pdf, err_pdf = extract_document_text(fake_pdf, "bomb.pdf", "application/pdf")
+            self.assertEqual(err_pdf, "")
+            self.assertLessEqual(len(txt_pdf), 24_100)
+
+            _, err_env = extract_document_text(b"OPENAI_API_KEY=sk-test", ".env", "text/plain")
+            self.assertIn("Rejected", err_env)
+
+            _, err_bin = extract_document_text(b"\x7fELF\x00\x00\x00\x00binary", "payload.txt", "text/plain")
+            self.assertIn("binary", err_bin.lower())
         finally:
             await client.aclose()
 

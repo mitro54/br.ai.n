@@ -19,6 +19,8 @@ logger = logging.getLogger("Bob-Telegram")
 MAX_VOICE_BYTES = 10 * 1024 * 1024   # 10 MiB
 MAX_PHOTO_BYTES = 10 * 1024 * 1024   # 10 MiB
 MAX_DOCUMENT_BYTES = 5 * 1024 * 1024 # 5 MiB
+MAX_PDF_STREAM_BYTES = 2 * 1024 * 1024  # 2 MiB decompression ceiling per PDF stream (anti-zlib-bomb)
+MAX_PDF_STREAMS = 24
 MAX_DOC_TEXT_CHARS = 24_000
 
 ALLOWED_DOC_EXTS = frozenset({
@@ -98,14 +100,17 @@ def _extract_pdf_text_fallback(data: bytes) -> str:
     except Exception as exc:  # noqa: BLE001
         logger.debug("pypdf extraction unavailable/failed, using stream fallback: %s", exc)
 
-    # Pure-Python fallback: decompress FlateDecode streams and collect Tj/TJ text literals
+    # Pure-Python fallback: bounded FlateDecode decompression (immune to zlib/PDF decompression bombs!)
     chunks: list[str] = []
-    for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", data, flags=re.DOTALL):
+    for idx, m in enumerate(re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", data, flags=re.DOTALL)):
+        if idx >= MAX_PDF_STREAMS:
+            break
         raw_stream = m.group(1)
         try:
-            decoded_stream = zlib.decompress(raw_stream)
+            decomp = zlib.decompressobj()
+            decoded_stream = decomp.decompress(raw_stream, MAX_PDF_STREAM_BYTES)
         except zlib.error:
-            decoded_stream = raw_stream
+            decoded_stream = raw_stream[:MAX_PDF_STREAM_BYTES]
         for lit in re.findall(rb"\(([^()\\]{2,200})\)", decoded_stream):
             txt = lit.decode("utf-8", errors="ignore").strip()
             if txt and any(ch.isalnum() for ch in txt):
@@ -117,7 +122,10 @@ def _extract_pdf_text_fallback(data: bytes) -> str:
 
 def extract_document_text(data: bytes, filename: str, mime_type: str = "") -> tuple[str, str]:
     """Extract and secret-scrub plain text from an allowlisted Telegram document."""
-    ext = Path(filename or "file.txt").suffix.lower()
+    clean_name = Path(filename or "file.txt").name
+    if clean_name.lower().startswith(".env") or clean_name.lower().endswith((".pem", ".key")):
+        return "", "Rejected sensitive credential/key filename."
+    ext = Path(clean_name).suffix.lower()
     if ext not in ALLOWED_DOC_EXTS:
         return "", f"Unsupported document type '{ext or mime_type or 'unknown'}'. Allowed: text, markdown, code, json, csv, pdf."
     if len(data) > MAX_DOCUMENT_BYTES:
@@ -128,6 +136,8 @@ def extract_document_text(data: bytes, filename: str, mime_type: str = "") -> tu
         if not raw_text.strip():
             return "", "Could not extract text from PDF (scanned image PDF or unsupported encoding)."
     else:
+        if b"\x00" in data[:8192]:
+            return "", "Rejected binary payload disguised as text document."
         raw_text = data.decode("utf-8", errors="replace")
 
     cleaned = redact_secrets_in_text(raw_text.replace("\x00", "")).strip()
