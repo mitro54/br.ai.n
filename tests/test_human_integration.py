@@ -237,6 +237,20 @@ async def _test_typed_heart_and_reflection_tool_schemas() -> None:
         out_refl = await execute_tool_async("human_reflection", {"op": "run_now"}, "")
         assert '"ok": true' in out_refl.lower()
         assert captured[-1][0] == "system.reflect"
+
+        # Round 9: NaN/Inf/negative price must be rejected cleanly before RPC
+        out_nan = await execute_tool_async(
+            "human_watch_target",
+            {"op": "add", "name": "nan-test", "kind": "json_watch", "target": "https://example.test/x", "max_value": float("nan")},
+            "",
+        )
+        assert "error:" in out_nan.lower()
+        out_neg = await execute_tool_async(
+            "human_watch_target",
+            {"op": "add", "name": "neg-test", "kind": "web_watch", "target": "https://example.test/x", "max_price": -5},
+            "",
+        )
+        assert "error:" in out_neg.lower()
     print("test_typed_heart_and_reflection_tool_schemas passed!")
 
 

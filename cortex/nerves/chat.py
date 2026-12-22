@@ -619,21 +619,26 @@ async def proxy_ollama(request: Request):
     use_auto_paid = auto_paid_decision is not None and auto_paid_decision.target == "paid"
 
     # Inject compact `[hu.ma.n SELF-STATE]` block when attached to an active `hu.ma.n` Body (no-op standalone)
-    # and auto-recall top-3 trusted semantic memories right before the latest user message (KV-cache friendly!)
+    # and auto-recall top-3 trusted semantic memories into the leading system message (never mid-conversation,
+    # preserving strict llama.cpp Jinja chat template & Anthropic Messages API compatibility!)
     if not is_background_task:
         messages = human_adapter.inject_proprioception(messages)
-        if messages and isinstance(messages[-1].get("content"), str):
+        if messages:
             from cortex.hippocampus.memory import memory_store
 
-            last_q = messages[-1]["content"].strip()
+            last_q = extract_message_text(messages[-1].get("content")).strip()
             if len(last_q) >= 4 and not last_q.startswith("!"):
                 mem_block = memory_store.build_recall_prompt_block(last_q, limit=3, max_chars=720)
-                if mem_block and "[br.ai.n MEMORY]" not in last_q:
-                    messages = [
-                        *messages[:-1],
-                        {"role": "system", "content": mem_block},
-                        messages[-1],
-                    ]
+                if mem_block:
+                    if messages[0].get("role") == "system":
+                        base_sys = str(messages[0].get("content", ""))
+                        if "[br.ai.n MEMORY]" not in base_sys:
+                            messages = [
+                                {**messages[0], "content": f"{base_sys}\n\n{mem_block}".strip()},
+                                *messages[1:],
+                            ]
+                    else:
+                        messages = [{"role": "system", "content": mem_block}, *messages]
         body["messages"] = messages
 
     if (explicit_paid_cfg and explicit_paid_cfg.get("provider") == "paid") or is_paid_bang or use_auto_paid:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -233,22 +234,28 @@ async def execute_tool_async(name: str, args: dict, project_dir: str) -> str:
             target = str(args.get("target") or "").strip()
             if not target:
                 return "Error: human_watch_target(op='add') requires a non-empty 'target'."
+            raw_interval = int(args.get("interval_s") or 300)
             job_spec = {
                 "name": str(args.get("name") or f"{kind}-job").strip(),
                 "kind": kind,
                 "target": target,
-                "interval_s": int(args.get("interval_s") or 300),
+                "interval_s": max(10, min(86400, raw_interval)),
             }
             if isinstance(args.get("match_keywords"), list):
                 job_spec["match_keywords"] = [str(k).strip() for k in args["match_keywords"] if str(k).strip()]
-            if args.get("max_price") is not None:
-                job_spec["max_price"] = float(args["max_price"])
+            for num_key in ("max_price", "min_value", "max_value"):
+                if args.get(num_key) is not None:
+                    try:
+                        val = float(args[num_key])
+                    except (TypeError, ValueError):
+                        return f"Error: '{num_key}' must be a finite number."
+                    if not math.isfinite(val):
+                        return f"Error: '{num_key}' must be a finite number (NaN/Inf rejected)."
+                    if num_key == "max_price" and val < 0:
+                        return "Error: 'max_price' must be non-negative."
+                    job_spec[num_key] = val
             if args.get("json_path"):
                 job_spec["json_path"] = str(args["json_path"]).strip()
-            if args.get("min_value") is not None:
-                job_spec["min_value"] = float(args["min_value"])
-            if args.get("max_value") is not None:
-                job_spec["max_value"] = float(args["max_value"])
             payload["job"] = job_spec
         elif op in ("remove", "run_now", "logs") and args.get("job_id"):
             payload["job_id"] = str(args["job_id"]).strip()

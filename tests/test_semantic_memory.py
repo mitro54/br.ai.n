@@ -112,6 +112,22 @@ class TestSemanticAndEpisodicMemory(unittest.IsolatedAsyncioTestCase):
             p2 = mem.remember("Always reply in concise plain English for voice chats", category="preference")
             self.assertEqual(p1.id, p2.id)  # Deduplicated/superseded instead of stacking duplicates
 
+            # 4b. Round 9 Security: untrusted_external MUST NEVER overwrite an owner memory via dedup!
+            u_evil = mem.remember(
+                "Always reply in concise plain English for voice",
+                category="preference",
+                provenance="untrusted_external",
+            )
+            self.assertNotEqual(u_evil.id, p1.id)
+            trusted_recalled = mem.recall("concise plain English voice", include_untrusted=False)
+            self.assertTrue(any(m.id == p1.id and m.provenance == "owner" for m in trusted_recalled))
+
+            # 4c. NaN confidence & negative TTL rejected cleanly
+            with self.assertRaises(ValueError):
+                mem.remember("bad conf", confidence=float("nan"))
+            with self.assertRaises(ValueError):
+                mem.remember("bad ttl", ttl_seconds=-10)
+
             # 5. Rolling retention cap rotates oldest episodes deterministically
             for i in range(6):
                 mem.remember(f"Daily log item number {i} unique_tok_{i}", category="episode")

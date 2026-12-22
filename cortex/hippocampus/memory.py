@@ -10,6 +10,7 @@ the unified `kb/` (`namespace="memory"`) with:
 
 from __future__ import annotations
 
+import math
 import secrets
 import time
 from typing import Literal
@@ -114,15 +115,21 @@ class MemoryStore:
         if len(cleaned) > 4000:
             cleaned = cleaned[:4000]
 
+        if not math.isfinite(float(confidence)):
+            raise ValueError("Memory confidence must be a finite number.")
+        if ttl_seconds is not None and int(ttl_seconds) < 0:
+            raise ValueError("Memory ttl_seconds must be non-negative.")
+
         now = int(time.time())
         effective_ttl = ttl_seconds
         if effective_ttl is None and category == "episode":
             effective_ttl = DEFAULT_EPISODE_TTL_SECONDS
         expires_at = (now + int(effective_ttl)) if (effective_ttl is not None and int(effective_ttl) > 0) else None
 
-        # Contradiction/duplicate supersede on durable memories (avoid stacking near-identical facts)
+        # Contradiction/duplicate supersede on trusted durable memories ONLY!
+        # CRITICAL SECURITY INVARIANT: untrusted_external MUST NEVER overwrite an owner/inferred memory via dedup!
         mid = memory_id
-        if mid is None and dedup and category in ("preference", "fact", "decision"):
+        if mid is None and dedup and provenance != "untrusted_external" and category in ("preference", "fact", "decision"):
             existing = self.list_all(category=category, include_untrusted=False, now=now)
             for item in existing:
                 if _jaccard_similarity(item.content, cleaned) >= 0.72:
