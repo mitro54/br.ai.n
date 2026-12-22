@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from cortex.hippocampus.kb_store import KBEntry, KBKind, KBStore, kb_store
+from cortex.prefrontal.secrets import redact_secrets_in_text
 from cortex.prefrontal.state import state
 
 _ALLOWED_TEXT_EXTS = frozenset({
@@ -28,6 +29,7 @@ _SKIP_DIRS = frozenset({
 _BLOCKED_SYSTEM_PREFIXES = ("/etc", "/proc", "/sys", "/dev", "/root/.ssh")
 _SENSITIVE_NAME_PATTERNS = (
     re.compile(r"^\.env(\..+)?$", re.IGNORECASE),
+    re.compile(r"^\.(netrc|git-credentials|npmrc|pypirc)$", re.IGNORECASE),
     re.compile(r"^(id_rsa|id_ed25519|id_ecdsa)(\..+)?$", re.IGNORECASE),
     re.compile(r"(secret|credential|password|private[_-]?key|brain_spend)", re.IGNORECASE),
 )
@@ -46,6 +48,8 @@ def assert_safe_ingest_path(path: Path) -> None:
     for part in resolved.parts:
         if part in (".ssh", ".gnupg", ".aws", ".kube"):
             raise PermissionError(f"Refused to ingest sensitive directory '{part}': {resolved}")
+    if ".config" in resolved.parts and "human" in resolved.parts:
+        raise PermissionError(f"Refused to ingest hu.ma.n credential directory: {resolved}")
     if resolved.suffix.lower() in _SENSITIVE_EXTS:
         raise PermissionError(f"Refused to ingest private key/certificate file: {resolved.name}")
     for pat in _SENSITIVE_NAME_PATTERNS:
@@ -76,8 +80,10 @@ def _validate_public_url(url: str) -> str:
         ip_obj = ipaddress.ip_address(ip_str)
         if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
             ip_obj = ip_obj.ipv4_mapped
+        # `not ip_obj.is_global` catches Tailscale CGNAT (100.64.0.0/10) where `is_private` is False!
         if (
-            ip_obj.is_private
+            not ip_obj.is_global
+            or ip_obj.is_private
             or ip_obj.is_loopback
             or ip_obj.is_link_local
             or ip_obj.is_multicast
@@ -117,7 +123,7 @@ def ingest_local_file(
     if not p.is_file():
         raise FileNotFoundError(f"File not found: {p}")
 
-    raw = p.read_text(encoding="utf-8", errors="replace")[:max_chars]
+    raw = redact_secrets_in_text(p.read_text(encoding="utf-8", errors="replace")[:max_chars])
     doc_title = title or p.stem.replace("_", " ").replace("-", " ").strip()
     if p.suffix.lower() in (".html", ".htm"):
         extracted_title, raw = _strip_html(raw)
@@ -225,7 +231,7 @@ async def ingest_web_url(
         final_title = title or page_title or urlparse(current_url).netloc + urlparse(current_url).path
         return target_store.put(
             title=final_title[:120],
-            content=clean_text[:max_chars],
+            content=redact_secrets_in_text(clean_text[:max_chars]),
             kind=kind,
             namespace=namespace,
             tags=list(tags or []) + ["web"],
@@ -252,7 +258,7 @@ def ingest_raw_text(
     target_store = store or kb_store
     return target_store.put(
         title=title,
-        content=content,
+        content=redact_secrets_in_text(content),
         kind=kind,
         namespace=namespace,
         tags=tags,

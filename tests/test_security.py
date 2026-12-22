@@ -442,6 +442,60 @@ async def test_round6_driveby_csrf_dns_rebinding_and_router_malformed_json():
     print("test_round6_driveby_csrf_dns_rebinding_and_router_malformed_json passed!")
 
 
+def test_round7_kb_blocks_tailscale_cgnat_ssrf_and_scrubs_embedded_secrets():
+    import tempfile
+    from pathlib import Path
+
+    from cortex.hippocampus.kb_ingest import (
+        _validate_public_url,
+        assert_safe_ingest_path,
+        ingest_local_file,
+        ingest_raw_text,
+    )
+    from cortex.hippocampus.kb_store import KBStore
+
+    # 1. Tailscale CGNAT (100.64.0.0/10) MUST be blocked by _validate_public_url even though is_private is False!
+    for ts_url in ("http://100.64.0.1:7700/health", "http://100.100.100.100:8001/wake-desktop"):
+        try:
+            _validate_public_url(ts_url)
+            raise AssertionError(f"Expected Tailscale CGNAT SSRF to be blocked: {ts_url}")
+        except ValueError:
+            pass
+
+    # 2. Additional credential files (.netrc, .git-credentials, ~/.config/human/*) rejected
+    for bad_path in (
+        Path.home() / ".netrc",
+        Path.home() / ".git-credentials",
+        Path.home() / ".config" / "human" / "local.key",
+        Path.home() / ".config" / "human" / "notes.txt",
+    ):
+        try:
+            assert_safe_ingest_path(bad_path)
+            raise AssertionError(f"Expected sensitive path to be rejected: {bad_path}")
+        except PermissionError:
+            pass
+
+    # 3. Embedded raw secrets inside ordinary .txt / raw text KB ingestion are automatically scrubbed!
+    with tempfile.TemporaryDirectory() as td:
+        store = KBStore(Path(td) / "kb")
+        doc = Path(td) / "notes.txt"
+        doc.write_text(
+            "My notes with sk-ant-api03-SUPERSECRET1234567890 and 987654321:AAHSecretTelegramBotToken123456789\n",
+            encoding="utf-8",
+        )
+        e1 = ingest_local_file(doc, store=store)
+        assert "SUPERSECRET" not in e1.content
+        assert "AAHSecretTelegram" not in e1.content
+
+        e2 = ingest_raw_text(
+            title="pasted",
+            content="Header: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig",
+            store=store,
+        )
+        assert "eyJhbGciOi" not in e2.content
+    print("test_round7_kb_blocks_tailscale_cgnat_ssrf_and_scrubs_embedded_secrets passed!")
+
+
 async def main():
     test_multimodal_extract_text()
     test_symlink_confinement_in_execute_tool()
@@ -449,6 +503,7 @@ async def main():
     test_ssrf_guard_blocks_internal_targets()
     test_embedded_inline_secrets_blocked()
     test_adopt_workspace_blocks_home_and_credential_dirs()
+    test_round7_kb_blocks_tailscale_cgnat_ssrf_and_scrubs_embedded_secrets()
     await test_build_subprocess_strips_secrets_and_blocks_git_escape()
     await test_kb_ingest_blocks_null_byte_symlink_escape_and_ipv6_mapped_ssrf()
     await test_non_streaming_user_request_not_hijacked_when_warm()
