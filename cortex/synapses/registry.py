@@ -193,6 +193,16 @@ def is_bob_auto(model_name: str) -> bool:
     return normalized in ("", "bob", "bob:latest")
 
 
+def preset_supports_vision(preset_cfg: dict | None) -> bool:
+    """Return True when a local preset explicitly enables vision or passes `--mmproj`."""
+    if not isinstance(preset_cfg, dict):
+        return False
+    if preset_cfg.get("vision") is True:
+        return True
+    args = preset_cfg.get("args") or []
+    return any(str(a) == "--mmproj" or str(a).startswith("--mmproj=") for a in args)
+
+
 async def resolve_dropdown_model(requested_model: str) -> dict:
     """Resolve an Open WebUI dropdown selection into a provider config dict."""
     registry = load_models_registry()

@@ -155,6 +155,58 @@ def normalize_live_model_ids(provider_name: str, kind: str, entries: list[Any]) 
     return sorted((mid for _, mid in parsed), reverse=True), pricing
 
 
+def extract_live_vision_models(kind: str, entries: list[Any]) -> set[str]:
+    """Extract model IDs explicitly declaring image/vision input support from a live `/models` response."""
+    vision_ids: set[str] = set()
+    for item in entries:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        mid = str(item["id"]).strip()
+        if kind == "gemini" and mid.startswith("models/"):
+            mid = mid[len("models/"):]
+        arch = item.get("architecture")
+        if isinstance(arch, dict):
+            in_mods = arch.get("input_modalities")
+            if isinstance(in_mods, list) and any(str(m).lower() == "image" for m in in_mods):
+                vision_ids.add(mid)
+                continue
+        caps = item.get("capabilities")
+        if isinstance(caps, dict) and caps.get("vision") is True:
+            vision_ids.add(mid)
+            continue
+        if isinstance(caps, list) and any(str(c).lower() == "vision" for c in caps):
+            vision_ids.add(mid)
+    return vision_ids
+
+
+def extract_models_dev_vision_models(
+    provider_name: str,
+    kind: str,
+    models_dev_payload: dict[str, Any],
+) -> set[str]:
+    """Extract model IDs with `modalities.input` containing `image` from `models.dev`."""
+    dev_key = MODELS_DEV_PROVIDER_MAP.get(provider_name, provider_name)
+    prov_block = models_dev_payload.get(dev_key)
+    if not isinstance(prov_block, dict):
+        return set()
+    raw_models = prov_block.get("models")
+    if not isinstance(raw_models, dict):
+        return set()
+    vision_ids: set[str] = set()
+    for mid, meta in raw_models.items():
+        if not isinstance(meta, dict):
+            continue
+        model_id = str(meta.get("id") or mid).strip()
+        if not _is_chat_model_id(provider_name, kind, model_id):
+            continue
+        modalities = meta.get("modalities")
+        if isinstance(modalities, dict):
+            in_mods = modalities.get("input")
+            if isinstance(in_mods, list) and any(str(m).lower() == "image" for m in in_mods):
+                vision_ids.add(model_id)
+    return vision_ids
+
+
 def parse_models_dev_provider(
     provider_name: str,
     kind: str,
@@ -234,11 +286,11 @@ async def _fetch_direct_provider_models(
     provider_name: str,
     pcfg: PaidProviderConfig,
     client: httpx.AsyncClient,
-) -> tuple[list[str], dict[str, list[float]], str | None]:
+) -> tuple[list[str], dict[str, list[float]], set[str], str | None]:
     """Query the provider's own `GET {base_url}/models` endpoint."""
     api_key = resolve_secret(pcfg.api_key_env)
     if not api_key and pcfg.kind != "openrouter":
-        return [], {}, None
+        return [], {}, set(), None
 
     base = pcfg.base_url.rstrip("/")
     url = f"{base}/models"
@@ -252,13 +304,15 @@ async def _fetch_direct_provider_models(
     try:
         resp = await client.get(url, headers=headers, timeout=15.0)
         if resp.status_code != 200:
-            return [], {}, f"Provider /models returned HTTP {resp.status_code}"
+            return [], {}, set(), f"Provider /models returned HTTP {resp.status_code}"
         raw = resp.json()
         entries = raw.get("data") if isinstance(raw, dict) else raw
-        ids, pricing = normalize_live_model_ids(provider_name, pcfg.kind, list(entries or []))
-        return ids, pricing, None
+        entries_list = list(entries or [])
+        ids, pricing = normalize_live_model_ids(provider_name, pcfg.kind, entries_list)
+        vision_ids = extract_live_vision_models(pcfg.kind, entries_list)
+        return ids, pricing, vision_ids, None
     except (httpx.HTTPError, OSError, ValueError) as e:
-        return [], {}, str(e)
+        return [], {}, set(), str(e)
 
 
 async def refresh_provider_catalog(
@@ -293,11 +347,13 @@ async def refresh_provider_catalog(
 
     try:
         # Tier 1: Direct provider `/models` API (authenticated, or public for OpenRouter)
-        direct_ids, direct_pricing, direct_err = await _fetch_direct_provider_models(provider_name, pcfg, client)
+        direct_ids, direct_pricing, direct_vision, direct_err = await _fetch_direct_provider_models(
+            provider_name, pcfg, client
+        )
 
-        # Tier 2: Public `models.dev` catalog (also supplies pricing when Tier 1 lacks it)
+        # Tier 2: Public `models.dev` catalog (also supplies pricing & vision modalities when Tier 1 lacks them)
         dev_data = models_dev_payload
-        if dev_data is None and (not direct_ids or not direct_pricing):
+        if dev_data is None and (not direct_ids or not direct_pricing or not direct_vision):
             dev_data = await _fetch_models_dev_registry(client)
 
         dev_ids, dev_pricing = (
@@ -305,8 +361,14 @@ async def refresh_provider_catalog(
             if isinstance(dev_data, dict)
             else ([], {})
         )
+        dev_vision = (
+            extract_models_dev_vision_models(provider_name, pcfg.kind, dev_data)
+            if isinstance(dev_data, dict)
+            else set()
+        )
 
         merged_pricing = {**dev_pricing, **direct_pricing}
+        merged_vision = sorted(dev_vision | direct_vision)
 
         if direct_ids:
             final_models = direct_ids
@@ -331,6 +393,7 @@ async def refresh_provider_catalog(
         cache["providers"][provider_name] = {
             "models": final_models,
             "pricing": merged_pricing,
+            "vision_models": merged_vision,
             "source": source,
             "updated_at": now,
         }
@@ -440,4 +503,25 @@ def lookup_dynamic_pricing(model: str, provider_name: str | None = None) -> tupl
         for mid, prices in pmap.items():
             if (mid.lower() == lower or lower.endswith(f"/{mid.lower()}")) and isinstance(prices, list) and len(prices) == 2:
                 return float(prices[0]), float(prices[1])
+    return None
+
+
+def is_paid_model_vision_capable(provider_name: str, model_id: str) -> bool | None:
+    """Return True/False when vision modality metadata is cached for `provider_name`, else None."""
+    if not provider_name or not model_id:
+        return None
+    cache = load_catalog_cache()
+    entry = (cache.get("providers") or {}).get(provider_name)
+    if not isinstance(entry, dict):
+        return None
+    vision_models = entry.get("vision_models")
+    if not isinstance(vision_models, list) or not vision_models:
+        return None
+    low = model_id.strip().lower()
+    vision_low = {str(m).strip().lower() for m in vision_models}
+    if low in vision_low or any(low.endswith(f"/{v}") for v in vision_low):
+        return True
+    known_models = {str(m).strip().lower() for m in entry.get("models") or []}
+    if low in known_models:
+        return False
     return None

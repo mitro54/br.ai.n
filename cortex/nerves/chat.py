@@ -32,6 +32,7 @@ from cortex.nerves.doctor import handle_doctor_command
 from cortex.nerves.human_adapter import human_adapter
 from cortex.nerves.tools import handle_agentic_request
 from cortex.prefrontal.state import state
+from cortex.synapses.catalog import is_paid_model_vision_capable
 from cortex.synapses.llamacpp import provider_load, stop_llamacpp_server
 from cortex.synapses.paid import (
     PaidProviderError,
@@ -53,6 +54,7 @@ from cortex.synapses.registry import (
     is_bob_auto,
     is_ollama_provider,
     load_models_registry,
+    preset_supports_vision,
     resolve_config,
     resolve_dropdown_model,
 )
@@ -122,9 +124,16 @@ async def list_models(request: Request):
     now_ts = int(time.time())
     registry = load_models_registry()
 
-    def _entry(name: str, family: str = "llama", param_size: str = "Expert", quant: str = "Q8_0", size: int = 0) -> dict:
+    def _entry(
+        name: str,
+        family: str = "llama",
+        param_size: str = "Expert",
+        quant: str = "Q8_0",
+        size: int = 0,
+        supports_vision: bool | None = None,
+    ) -> dict:
         if is_tags:
-            return {
+            item: dict = {
                 "name": name,
                 "model": name,
                 "modified_at": "2026-12-18T00:00:00Z",
@@ -132,9 +141,24 @@ async def list_models(request: Request):
                 "digest": f"brain-{abs(hash(name))}",
                 "details": {"family": family, "parameter_size": param_size, "quantization_level": quant},
             }
-        return {"id": name, "object": "model", "created": now_ts, "owned_by": "br.ai.n"}
+            if supports_vision is not None:
+                item["supports_vision"] = supports_vision
+            return item
+        item = {"id": name, "object": "model", "created": now_ts, "owned_by": "br.ai.n"}
+        if supports_vision is not None:
+            item["supports_vision"] = supports_vision
+        return item
 
-    models_list: list[dict] = [_entry("Bob", family="orchestrator", param_size="Auto", quant="Dynamic")]
+    default_expert_cfg = get_default_expert_config()
+    models_list: list[dict] = [
+        _entry(
+            "Bob",
+            family="orchestrator",
+            param_size="Auto",
+            quant="Dynamic",
+            supports_vision=preset_supports_vision(default_expert_cfg),
+        )
+    ]
     seen: set[str] = {"bob"}
 
     for preset_name, preset_cfg in registry.get("presets", {}).items():
@@ -142,23 +166,41 @@ async def list_models(request: Request):
             continue
         provider = preset_cfg.get("provider", "llamacpp")
         seen.add(preset_name.lower())
-        models_list.append(_entry(preset_name, family=provider, param_size="Preset", quant="Custom"))
+        models_list.append(
+            _entry(
+                preset_name,
+                family=provider,
+                param_size="Preset",
+                quant="Custom",
+                supports_vision=preset_supports_vision(preset_cfg),
+            )
+        )
 
     for om in await discover_ollama_models(registry):
         name = om.get("name", "")
         if not name or name.lower() in seen:
             continue
         seen.add(name.lower())
+        caps = om.get("capabilities")
+        om_vision = ("vision" in [str(c).lower() for c in caps]) if isinstance(caps, list) else None
         if is_tags:
             models_list.append(om)
         else:
-            models_list.append(_entry(name, family="ollama"))
+            models_list.append(_entry(name, family="ollama", supports_vision=om_vision))
 
-    for gguf_label in discover_local_ggufs(registry):
+    for gguf_label, gguf_cfg in discover_local_ggufs(registry).items():
         if gguf_label.lower() in seen:
             continue
         seen.add(gguf_label.lower())
-        models_list.append(_entry(gguf_label, family="llamacpp", param_size="GGUF", quant="Local"))
+        models_list.append(
+            _entry(
+                gguf_label,
+                family="llamacpp",
+                param_size="GGUF",
+                quant="Local",
+                supports_vision=preset_supports_vision(gguf_cfg),
+            )
+        )
 
     for prov in list_configured_paid_providers():
         if not prov["ready"]:
@@ -167,7 +209,15 @@ async def list_models(request: Request):
         if label.lower() in seen:
             continue
         seen.add(label.lower())
-        models_list.append(_entry(label, family="paid", param_size="Cloud", quant=prov["name"]))
+        models_list.append(
+            _entry(
+                label,
+                family="paid",
+                param_size="Cloud",
+                quant=prov["name"],
+                supports_vision=is_paid_model_vision_capable(prov["name"], prov["default_model"]),
+            )
+        )
 
     if is_tags:
         return JSONResponse(content={"models": models_list})

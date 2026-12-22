@@ -329,7 +329,7 @@ async def control_notify_telegram(request: Request):
     return JSONResponse(status_code=200 if res.get("ok") else 400, content=res)
 
 
-@router.api_route("/human/{subpath:path}", methods=["GET", "POST", "PUT"], include_in_schema=False)
+@router.api_route("/human/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
 async def control_human_proxy(subpath: str, request: Request):
     """Proxy allowlisted `hu.ma.n` Body policy/approval/status APIs for the Dashboard."""
     from cortex.nerves.human_adapter import (

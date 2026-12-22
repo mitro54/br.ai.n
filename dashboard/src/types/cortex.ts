@@ -245,3 +245,90 @@ export interface PendingApprovalItem {
   decided_by: string
   decided_at: number | null
 }
+
+export type MemoryCategory = 'fact' | 'preference' | 'episode' | 'project' | 'summary'
+
+export interface MemoryItem {
+  id: string
+  content: string
+  category: MemoryCategory
+  tags: string[]
+  provenance: string
+  confidence: number
+  created_at: number
+  updated_at: number
+  expires_at: number | null
+}
+
+export interface HeartJobItem {
+  job_id: string
+  name: string
+  kind: 'cron' | 'timer' | 'web_watch' | 'rss_watch' | 'json_watch' | 'folder_watch' | 'health_watch' | string
+  enabled: boolean
+  cron_expr?: string
+  interval_seconds?: number
+  run_at?: number | null
+  target?: string
+  action?: string
+  action_capability?: string
+  action_payload?: Record<string, unknown>
+  last_run_at?: number | null
+  last_status?: string
+  last_summary?: string
+}
+
+export interface CompiledSkillItem {
+  skill_id: string
+  name: string
+  goal: string
+  version: number
+  preferred_tier: string
+  scope: string
+  archived: boolean
+  stale: boolean
+  runs_total: number
+  runs_passed: number
+  confidence: number
+  steps: Array<{ step_id: string; tier: string; capability: string; action: string }>
+  updated_at: number
+}
+
+export interface ReflectionProposalItem {
+  proposal_id: string
+  kind: string
+  target_id: string
+  title: string
+  rationale: string
+  priority: string
+}
+
+export interface ReflectionReport {
+  generated_at: number
+  notes_reviewed: number
+  skills_reviewed: number
+  stale_skills: string[]
+  proposals: ReflectionProposalItem[]
+  markdown?: string
+}
+
+export interface ReflectionConfigState {
+  enabled: boolean
+  idle_threshold_minutes: number
+  pending_notes: number
+  last_report: ReflectionReport | null
+}
+
+export interface McpConnectorItem {
+  name: string
+  transport: 'stdio' | 'http'
+  command: string[]
+  url: string
+  env_vars: string[]
+  auth_header_env: string
+  default_risk: string
+  taints_turn: boolean
+  enabled: boolean
+  timeout_s: number
+  attached?: boolean
+  tool_count?: number
+}

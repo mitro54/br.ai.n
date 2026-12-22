@@ -1,21 +1,23 @@
-import { BookOpen, Cpu, Hammer, ShieldCheck, Sliders } from 'lucide-react'
+import { BookOpen, Cpu, Hammer, ShieldCheck, Sliders, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { cortexApi } from './api/client'
 import { BuildCenter } from './components/BuildCenter'
 import { KnowledgeBase } from './components/KnowledgeBase'
+import { OrgansHub } from './components/OrgansHub'
 import { PermissionsBoard } from './components/PermissionsBoard'
 import { RoutingMatrix } from './components/RoutingMatrix'
 import { SettingsHardware } from './components/SettingsHardware'
 import { StatusBar } from './components/StatusBar'
 import type { NodeStatusResponse } from './types/cortex'
 
-type TabId = 'routing' | 'permissions' | 'builds' | 'kb' | 'settings'
+type TabId = 'routing' | 'permissions' | 'organs' | 'builds' | 'kb' | 'settings'
 
 const TABS: Array<{ id: TabId; label: string; shortLabel: string; icon: typeof Cpu }> = [
   { id: 'routing', label: 'Routing & Paid Models', shortLabel: 'Routing', icon: Cpu },
   { id: 'permissions', label: 'Permissions & Body', shortLabel: 'Permissions', icon: ShieldCheck },
+  { id: 'organs', label: 'Automation & Mind', shortLabel: 'Organs', icon: Sparkles },
   { id: 'builds', label: 'Builds & Checkpoints', shortLabel: 'Builds', icon: Hammer },
-  { id: 'kb', label: 'Knowledge Base', shortLabel: 'KB', icon: BookOpen },
+  { id: 'kb', label: 'KB & Memory', shortLabel: 'KB / Mem', icon: BookOpen },
   { id: 'settings', label: 'Settings & Hardware', shortLabel: 'Settings', icon: Sliders },
 ]
 
@@ -84,6 +86,7 @@ export default function App() {
         {tab === 'permissions' && (
           <PermissionsBoard onToast={showToast} onPendingCountChange={setPendingApprovals} />
         )}
+        {tab === 'organs' && <OrgansHub onToast={showToast} />}
         {tab === 'builds' && <BuildCenter onToast={showToast} />}
         {tab === 'kb' && <KnowledgeBase onToast={showToast} />}
         {tab === 'settings' && <SettingsHardware onToast={showToast} />}

@@ -235,16 +235,48 @@ async def synthesize_telegram_voice(
     return None
 
 
-def pick_vision_model(available_models: list[str], current_model: str) -> str:
-    """Keep `current_model` if vision-capable, else pick the best available vision model."""
-    cur_low = (current_model or "").lower()
-    if any(h in cur_low for h in _VISION_MODEL_HINTS):
+def pick_vision_model(
+    available_models: list[str],
+    current_model: str,
+    *,
+    vision_flags: dict[str, bool] | None = None,
+) -> str:
+    """Keep `current_model` if vision-capable, else pick the best available vision model.
+
+    Prefers structured `supports_vision` metadata from `/v1/models` (`models.dev` + local `mmproj`)
+    and falls back to `_VISION_MODEL_HINTS` only for models lacking capability metadata.
+    """
+    flags = vision_flags or {}
+
+    def _known_vision(model_id: str) -> bool | None:
+        if model_id in flags:
+            return flags[model_id]
+        return None
+
+    cur_flag = _known_vision(current_model)
+    if cur_flag is True:
         return current_model
-    # Prefer local Qwen4 Vision preset first, then any other vision-capable model
+    cur_low = (current_model or "").lower()
+    if cur_flag is None and any(h in cur_low for h in _VISION_MODEL_HINTS):
+        return current_model
+
+    # 1. Explicit structured `supports_vision=True` models (prefer local Vision presets before Paid)
+    explicit_vision = [m for m in available_models if _known_vision(m) is True]
+    for m in explicit_vision:
+        if not m.lower().startswith("paid:"):
+            return m
+    if explicit_vision:
+        return explicit_vision[0]
+
+    # 2. Fallback substring hints strictly on models without `supports_vision=False`
     for m in available_models:
+        if _known_vision(m) is False:
+            continue
         if "vision" in m.lower():
             return m
     for m in available_models:
+        if _known_vision(m) is False:
+            continue
         if any(h in m.lower() for h in _VISION_MODEL_HINTS):
             return m
     return current_model

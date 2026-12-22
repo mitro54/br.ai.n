@@ -1,13 +1,20 @@
 import type {
   ActionPolicyBoard,
   ActionPolicyTier,
+  CompiledSkillItem,
   HardwareScanReport,
+  HeartJobItem,
   KBEntry,
   KBMergeResult,
+  McpConnectorItem,
+  MemoryCategory,
+  MemoryItem,
   NodeStatusResponse,
   PendingApprovalItem,
   ProjectBuildState,
   ProjectListItem,
+  ReflectionConfigState,
+  ReflectionReport,
   RoutingSnapshot,
   SwarmActivitySnapshot,
 } from '../types/cortex'
@@ -197,4 +204,81 @@ export const cortexApi = {
         remember_session: rememberSession,
       }),
     }),
+
+  // Body RPC invocation (used for he.ar.t schedules/watchers & attached organ tools)
+  invokeBodyCapability: <T = Record<string, unknown>>(capability: string, payload: Record<string, unknown> = {}) =>
+    apiJson<{ ok: boolean; organ_id?: string; capability?: string; output?: T; error?: string }>(
+      '/api/v1/control/body/invoke',
+      {
+        method: 'POST',
+        body: JSON.stringify({ capability, payload }),
+      },
+    ),
+
+  // Personal & Episodic Memory (br.ai.n Hippocampus)
+  listMemory: (q = '', category = '', includeUntrusted = false) => {
+    const params = new URLSearchParams()
+    if (q) params.set('q', q)
+    if (category) params.set('category', category)
+    if (includeUntrusted) params.set('include_untrusted', 'true')
+    params.set('limit', '50')
+    const qs = params.toString()
+    return apiJson<{ count: number; memories: MemoryItem[] }>(`/api/v1/control/memory${qs ? `?${qs}` : ''}`)
+  },
+  rememberMemory: (payload: { content: string; category: MemoryCategory; tags?: string[] }) =>
+    apiJson<MemoryItem>('/api/v1/control/memory', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  forgetMemory: (memoryId: string) =>
+    apiJson<{ ok: boolean; deleted: string }>(`/api/v1/control/memory/${encodeURIComponent(memoryId)}`, {
+      method: 'DELETE',
+    }),
+
+  // hu.ma.n Skill Forge & Idle Reflection
+  listSkills: (includeArchived = false) =>
+    apiJson<{ skills: CompiledSkillItem[] }>(
+      `/api/v1/control/human/v1/forge/skills${includeArchived ? '?include_archived=true' : ''}`,
+    ),
+  archiveSkill: (skillId: string) =>
+    apiJson<CompiledSkillItem>(`/api/v1/control/human/v1/forge/skills/${encodeURIComponent(skillId)}/archive`, {
+      method: 'POST',
+    }),
+  restoreSkill: (skillId: string) =>
+    apiJson<CompiledSkillItem>(`/api/v1/control/human/v1/forge/skills/${encodeURIComponent(skillId)}/restore`, {
+      method: 'POST',
+    }),
+  getReflectionConfig: () => apiJson<ReflectionConfigState>('/api/v1/control/human/v1/reflection/config'),
+  setReflectionConfig: (enabled: boolean, idleThresholdMinutes?: number) =>
+    apiJson<{ enabled: boolean; idle_threshold_minutes: number }>('/api/v1/control/human/v1/reflection/config', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled,
+        ...(idleThresholdMinutes !== undefined ? { idle_threshold_minutes: idleThresholdMinutes } : {}),
+      }),
+    }),
+  runReflection: () =>
+    apiJson<ReflectionReport>('/api/v1/control/human/v1/reflection/run', { method: 'POST' }),
+
+  // hu.ma.n MCP Connectors (connectors.toml)
+  listConnectors: () => apiJson<{ servers: McpConnectorItem[] }>('/api/v1/control/human/v1/connectors'),
+  saveConnector: (server: Omit<McpConnectorItem, 'attached' | 'tool_count'>) =>
+    apiJson<{ ok: boolean; server: McpConnectorItem }>('/api/v1/control/human/v1/connectors', {
+      method: 'POST',
+      body: JSON.stringify(server),
+    }),
+  deleteConnector: (name: string) =>
+    apiJson<{ ok: boolean; deleted: string }>(`/api/v1/control/human/v1/connectors/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
+
+  // Convenience typed helper for he.ar.t jobs
+  listHeartJobs: () =>
+    apiJson<{ ok: boolean; output?: { ok: boolean; jobs?: HeartJobItem[]; count?: number }; error?: string }>(
+      '/api/v1/control/body/invoke',
+      {
+        method: 'POST',
+        body: JSON.stringify({ capability: 'heart.schedule', payload: { op: 'list' } }),
+      },
+    ),
 }

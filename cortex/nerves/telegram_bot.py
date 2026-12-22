@@ -244,7 +244,15 @@ class BrainTelegramBot:
         if resp.status_code != 200:
             return ["Bob"]
         data = resp.json().get("data", [])
-        models = [str(m.get("id")) for m in data if isinstance(m, dict) and m.get("id")]
+        models: list[str] = []
+        flags: dict[str, bool] = {}
+        for m in data:
+            if isinstance(m, dict) and m.get("id"):
+                mid = str(m["id"])
+                models.append(mid)
+                if isinstance(m.get("supports_vision"), bool):
+                    flags[mid] = bool(m["supports_vision"])
+        self._model_vision_flags = flags
         return models or ["Bob"]
 
     async def handle_text(self, chat_id: int, user_id: int | None, text: str) -> str:
@@ -669,7 +677,11 @@ class BrainTelegramBot:
                 avail = await self._list_available_models()
             except (httpx.HTTPError, ValueError):
                 avail = [cur_model]
-            vision_model = pick_vision_model(avail, cur_model)
+            vision_model = pick_vision_model(
+                avail,
+                cur_model,
+                vision_flags=getattr(self, "_model_vision_flags", None),
+            )
             mm_msg = {
                 "role": "user",
                 "content": [

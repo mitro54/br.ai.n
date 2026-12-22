@@ -518,7 +518,10 @@ HUMAN_PROXY_ALLOWED_PREFIXES: tuple[str, ...] = (
     "v1/proprioception",
     "v1/immune/status",
     "v1/audit",
-    "v1/reflection/config",
+    "v1/reflection",
+    "v1/forge/skills",
+    "v1/forge/compile",
+    "v1/connectors",
 )
 MAX_HUMAN_PROXY_BODY_BYTES = 256 * 1024  # 256 KiB cap prevents OOM DoS on low-RAM Raspberry Pi
 MAX_TELEGRAM_AUDIO_B64_CHARS = 14 * 1024 * 1024  # ~10 MiB decoded audio ceiling

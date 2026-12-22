@@ -1,7 +1,8 @@
-import { BookOpen, FolderInput, GitMerge, Globe, Plus, Search } from 'lucide-react'
+import { BookOpen, Brain, FolderInput, GitMerge, Globe, Plus, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { cortexApi } from '../api/client'
 import type { KBEntry, KBMergeResult } from '../types/cortex'
+import { MemoryManager } from './MemoryManager'
 
 interface Props {
   onToast: (msg: string) => void
@@ -10,6 +11,7 @@ interface Props {
 const ALL_KINDS: Array<KBEntry['kind']> = ['skill', 'tool', 'subagent', 'prompt', 'doc']
 
 export function KnowledgeBase({ onToast }: Props) {
+  const [view, setView] = useState<'kb' | 'memory'>('kb')
   const [entries, setEntries] = useState<KBEntry[]>([])
   const [namespaces, setNamespaces] = useState<string[]>([])
   const [query, setQuery] = useState('')
@@ -108,7 +110,34 @@ export function KnowledgeBase({ onToast }: Props) {
     mergeKinds.length > 0 ? sourceEntries.filter((e) => mergeKinds.includes(e.kind)) : sourceEntries
 
   return (
-    <div className="grid gap-4 sm:gap-6 lg:grid-cols-3">
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-2">
+        <button
+          onClick={() => setView('kb')}
+          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+            view === 'kb'
+              ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
+              : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+          }`}
+        >
+          <BookOpen className="h-3.5 w-3.5" /> Unified Knowledge Base
+        </button>
+        <button
+          onClick={() => setView('memory')}
+          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+            view === 'memory'
+              ? 'bg-purple-500/20 text-purple-300 ring-1 ring-purple-500/40'
+              : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+          }`}
+        >
+          <Brain className="h-3.5 w-3.5" /> Personal &amp; Episodic Memory
+        </button>
+      </div>
+
+      {view === 'memory' ? (
+        <MemoryManager onToast={onToast} />
+      ) : (
+        <div className="grid gap-4 sm:gap-6 lg:grid-cols-3">
       <div className="min-w-0 space-y-4">
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 sm:p-4">
           <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
@@ -476,6 +505,8 @@ export function KnowledgeBase({ onToast }: Props) {
           ))}
         </div>
       </section>
+        </div>
+      )}
     </div>
   )
 }
