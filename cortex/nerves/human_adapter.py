@@ -231,8 +231,55 @@ class HumanOrganAdapter:
         except (httpx.HTTPError, OSError, ValueError):
             pass
 
+    def _compute_budget_status(self) -> dict[str, Any]:
+        """Compile sanitized daily paid-API budget totals (zero secrets) for `hu.ma.n` Homeostasis."""
+        cfg = get_config()
+        try:
+            from cortex.prefrontal.secrets import is_secret_configured
+            from cortex.synapses.paid import spend_tracker
+        except ImportError:
+            return {
+                "paid_enabled": False,
+                "daily_budget_usd": 0.0,
+                "spent_today_usd": 0.0,
+                "remaining_usd": 0.0,
+                "exhausted": False,
+                "providers_available": [],
+            }
+
+        total_cap = 0.0
+        total_spent = 0.0
+        available: list[str] = []
+        any_enabled = False
+        for name, pcfg in (cfg.paid_providers or {}).items():
+            if not pcfg.enabled:
+                continue
+            if not is_secret_configured(pcfg.api_key_env):
+                continue
+            any_enabled = True
+            spent = spend_tracker.get_today_spend_usd(name)
+            cap = float(pcfg.daily_budget_usd or 0.0)
+            total_spent += spent
+            if cap > 0.0:
+                total_cap += cap
+                if spent < cap:
+                    available.append(name)
+            else:
+                available.append(name)
+
+        remaining = max(0.0, round(total_cap - total_spent, 4)) if total_cap > 0.0 else 0.0
+        exhausted = any_enabled and total_cap > 0.0 and remaining <= 0.0
+        return {
+            "paid_enabled": any_enabled,
+            "daily_budget_usd": round(total_cap, 4),
+            "spent_today_usd": round(total_spent, 4),
+            "remaining_usd": remaining,
+            "exhausted": exhausted,
+            "providers_available": sorted(available),
+        }
+
     async def send_heartbeat(self) -> bool:
-        """Send liveness/busy telemetry and refresh Live Proprioception."""
+        """Send liveness/busy telemetry + paid budget status and refresh Live Proprioception."""
         client = self._build_client()
         if client is None:
             self._reset_to_standalone()
@@ -244,6 +291,7 @@ class HumanOrganAdapter:
             "busy": state.gpu_lock.locked(),
             "active_tasks": 1 if state.gpu_lock.locked() else 0,
             "display_mode": _detect_display_mode(),
+            "budget": self._compute_budget_status(),
         }
         try:
             async with client:

@@ -217,11 +217,18 @@ async def show_model(request: Request):
 @router.post("/v1/chat/completions")
 async def proxy_ollama(request: Request):
     """Main entry point for AI chat requests: orchestration, triage, commands & VRAM control."""
-    body = await request.json()
-    requested_model = (body.get("model") or "Bob").strip()
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Malformed JSON request body."})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": "Request body must be a JSON object."})
+    requested_model = str(body.get("model") or "Bob").strip()
     is_explicit_model = not is_bob_auto(requested_model)
     is_streaming = body.get("stream", True)
     messages = body.get("messages", [])
+    if not isinstance(messages, list):
+        return JSONResponse(status_code=400, content={"error": "'messages' must be a JSON array."})
     path = str(request.url.path)
     is_native = "/api/chat" in path
 
