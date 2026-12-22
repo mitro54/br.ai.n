@@ -29,15 +29,75 @@ def get_human_tool_definitions() -> list[dict]:
             "type": "function",
             "function": {
                 "name": "human_body_status",
-                "description": "Inspect live hu.ma.n Body status, attached organs, active capabilities, and user preferences (hometown, preferred reply language).",
+                "description": "Inspect live hu.ma.n Body status, attached organs, active capabilities with descriptions, and resolved user preferences (timezone, country, currency, hometown, preferred reply language).",
                 "parameters": {"type": "object", "properties": {}},
             },
         },
         {
             "type": "function",
             "function": {
+                "name": "human_schedule_task",
+                "description": "Create, list, run, inspect logs, or remove 24/7 recurring cron schedules or one-shot reminders via he.ar.t (`heart.schedule`). Can also schedule `system.reflect` when idle reflection is enabled.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "op": {"type": "string", "enum": ["add", "list", "remove", "run_now", "logs"]},
+                        "name": {"type": "string", "description": "Short job name (required for op=add)."},
+                        "cron_expr": {"type": "string", "description": "5-field cron expression in user's timezone, e.g. '0 8 * * 1-5'."},
+                        "run_at_iso": {"type": "string", "description": "ISO-8601 timestamp for a one-shot timer/reminder (alternative to cron_expr)."},
+                        "message": {"type": "string", "description": "Reminder or notification text to emit when fired."},
+                        "action": {"type": "string", "enum": ["notify_owner", "invoke_capability", "log_only"]},
+                        "action_capability": {"type": "string", "description": "Optional capability to invoke when action=invoke_capability (e.g. 'system.reflect')."},
+                        "job_id": {"type": "string", "description": "Job ID for op=remove, run_now, or logs."},
+                    },
+                    "required": ["op"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "human_watch_target",
+                "description": "Create, list, run, inspect logs, or remove zero-token automated watchers via he.ar.t (`heart.watch`): web/price diff (`web_watch`), RSS/Atom feeds (`rss_watch`), JSON API thresholds (`json_watch`), local inbox folders (`folder_watch`), or service health (`health_watch`).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "op": {"type": "string", "enum": ["add", "list", "remove", "run_now", "logs"]},
+                        "name": {"type": "string", "description": "Short watcher name (required for op=add)."},
+                        "kind": {"type": "string", "enum": ["web_watch", "rss_watch", "json_watch", "folder_watch", "health_watch"]},
+                        "target": {"type": "string", "description": "Public URL (for web/rss/json/health) or local folder path (for folder_watch)."},
+                        "interval_s": {"type": "integer", "description": "Polling interval in seconds (default 300, min 60)."},
+                        "match_keywords": {"type": "array", "items": {"type": "string"}, "description": "Optional case-insensitive match keywords."},
+                        "max_price": {"type": "number", "description": "Optional price ceiling for web_watch."},
+                        "json_path": {"type": "string", "description": "Dot-path for json_watch (e.g. 'market.spot_eur_mwh' or 'tag_name')."},
+                        "min_value": {"type": "number", "description": "Optional minimum numeric threshold for json_watch."},
+                        "max_value": {"type": "number", "description": "Optional maximum numeric threshold for json_watch."},
+                        "job_id": {"type": "string", "description": "Job ID for op=remove, run_now, or logs."},
+                    },
+                    "required": ["op"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "human_reflection",
+                "description": "Record a friction/optimization note for Idle Reflection or trigger opt-in `system.reflect` (only works when user has enabled idle_reflection_enabled=true).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "op": {"type": "string", "enum": ["run_now", "status"]},
+                        "turn_id": {"type": "string"},
+                    },
+                    "required": ["op"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "human_invoke_organ",
-                "description": "Invoke an attached hu.ma.n organ capability (e.g. motor.browser, motor.pip_desktop, vision.ring_buffer, audio.speak, comms.notify_owner).",
+                "description": "Invoke any other attached hu.ma.n organ or MCP capability listed in active_capabilities (e.g. motor.browser, motor.pip_desktop, motor.sandbox_shell, vision.screenshot, vision.ring_buffer, audio.speak, comms.notify_owner, mcp.<server>.<tool>). Prefer human_schedule_task / human_watch_target for scheduling and watchers.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -97,30 +157,117 @@ def get_human_tool_definitions() -> list[dict]:
     ]
 
 
+async def _invoke_human_cap(capability: str, payload: dict, *, turn_id: str | None = None, timeout_s: float = 60.0) -> str:
+    wait_s = float(os.getenv("BRAIN_APPROVAL_WAIT_SECONDS", "90"))
+    try:
+        res = await human_adapter.invoke_organ_capability(
+            capability,
+            payload=payload,
+            turn_id=turn_id,
+            timeout_s=timeout_s,
+            wait_for_approval=wait_s > 0,
+            approval_timeout_s=wait_s,
+        )
+        return json.dumps(res, ensure_ascii=False)[:6000]
+    except PermissionError as exc:
+        return f"Blocked by hu.ma.n Immune Gate (403): {exc}"
+    except Exception as exc:  # noqa: BLE001
+        return f"Error invoking hu.ma.n capability '{capability}': {exc}"
+
+
 async def execute_tool_async(name: str, args: dict, project_dir: str) -> str:
     """Async tool dispatcher supporting `hu.ma.n` organ RPC tools alongside local workspace tools."""
     if name == "human_body_status":
         return json.dumps(human_adapter.status_snapshot(), ensure_ascii=False)
 
+    if name == "human_schedule_task":
+        op = str(args.get("op") or "list").strip().lower()
+        payload: dict = {"op": op}
+        if op == "add":
+            job_spec: dict = {
+                "name": str(args.get("name") or "scheduled-task").strip(),
+                "action": str(args.get("action") or "notify_owner").strip(),
+            }
+            run_at_iso = str(args.get("run_at_iso") or "").strip()
+            cron_expr = str(args.get("cron_expr") or "").strip()
+            if run_at_iso and not cron_expr:
+                from datetime import datetime
+
+                try:
+                    dt = datetime.fromisoformat(run_at_iso)
+                    job_spec["kind"] = "timer"
+                    job_spec["run_at"] = dt.timestamp()
+                except ValueError as exc:
+                    return f"Error: invalid ISO-8601 run_at_iso '{run_at_iso}': {exc}"
+            else:
+                if not cron_expr:
+                    return "Error: human_schedule_task(op='add') requires either 'cron_expr' or 'run_at_iso'."
+                job_spec["kind"] = "cron"
+                job_spec["cron_expr"] = cron_expr
+            msg = str(args.get("message") or "").strip()
+            if msg:
+                job_spec["action_payload"] = {"text": msg}
+            act_cap = str(args.get("action_capability") or "").strip()
+            if act_cap:
+                job_spec["action"] = "invoke_capability"
+                job_spec["action_capability"] = act_cap
+            payload["job"] = job_spec
+        elif op in ("remove", "run_now", "logs") and args.get("job_id"):
+            payload["job_id"] = str(args["job_id"]).strip()
+        return await _invoke_human_cap("heart.schedule", payload, turn_id=args.get("turn_id"))
+
+    if name == "human_watch_target":
+        op = str(args.get("op") or "list").strip().lower()
+        payload = {"op": op}
+        if op == "add":
+            kind = str(args.get("kind") or "web_watch").strip()
+            target = str(args.get("target") or "").strip()
+            if not target:
+                return "Error: human_watch_target(op='add') requires a non-empty 'target'."
+            job_spec = {
+                "name": str(args.get("name") or f"{kind}-job").strip(),
+                "kind": kind,
+                "target": target,
+                "interval_s": int(args.get("interval_s") or 300),
+            }
+            if isinstance(args.get("match_keywords"), list):
+                job_spec["match_keywords"] = [str(k).strip() for k in args["match_keywords"] if str(k).strip()]
+            if args.get("max_price") is not None:
+                job_spec["max_price"] = float(args["max_price"])
+            if args.get("json_path"):
+                job_spec["json_path"] = str(args["json_path"]).strip()
+            if args.get("min_value") is not None:
+                job_spec["min_value"] = float(args["min_value"])
+            if args.get("max_value") is not None:
+                job_spec["max_value"] = float(args["max_value"])
+            payload["job"] = job_spec
+        elif op in ("remove", "run_now", "logs") and args.get("job_id"):
+            payload["job_id"] = str(args["job_id"]).strip()
+        return await _invoke_human_cap("heart.watch", payload, turn_id=args.get("turn_id"))
+
+    if name == "human_reflection":
+        op = str(args.get("op") or "status").strip().lower()
+        if op == "status":
+            snap = human_adapter.last_proprioception or {}
+            return json.dumps(
+                {
+                    "reflection_enabled": bool(snap.get("idle_reflection_enabled", False)),
+                    "pending_reflection_notes": int(snap.get("pending_reflection_notes", 0)),
+                },
+                ensure_ascii=False,
+            )
+        return await _invoke_human_cap("system.reflect", {}, turn_id=args.get("turn_id"))
+
     if name == "human_invoke_organ":
         capability = str(args.get("capability", "")).strip()
         if not capability:
             return "Error: human_invoke_organ requires a non-empty 'capability'."
-        wait_s = float(os.getenv("BRAIN_APPROVAL_WAIT_SECONDS", "90"))
-        try:
-            res = await human_adapter.invoke_organ_capability(
-                capability,
-                payload=args.get("payload") if isinstance(args.get("payload"), dict) else {},
-                turn_id=args.get("turn_id"),
-                timeout_s=float(args.get("timeout_s", 60.0)),
-                wait_for_approval=wait_s > 0,
-                approval_timeout_s=wait_s,
-            )
-            return json.dumps(res, ensure_ascii=False)[:6000]
-        except PermissionError as exc:
-            return f"Blocked by hu.ma.n Immune Gate (403): {exc}"
-        except Exception as exc:  # noqa: BLE001
-            return f"Error invoking hu.ma.n capability '{capability}': {exc}"
+        return await _invoke_human_cap(
+            capability,
+            args.get("payload") if isinstance(args.get("payload"), dict) else {},
+            turn_id=args.get("turn_id"),
+            timeout_s=float(args.get("timeout_s", 60.0)),
+        )
 
     if name == "memory_remember":
         try:

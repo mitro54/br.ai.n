@@ -189,10 +189,62 @@ def _test_resource_profile_dynamic_model_scaling() -> None:
     print("test_resource_profile_dynamic_model_scaling passed!")
 
 
+async def _test_typed_heart_and_reflection_tool_schemas() -> None:
+    from cortex.nerves.tools import execute_tool_async, get_human_tool_definitions
+
+    defs = {d["function"]["name"]: d["function"] for d in get_human_tool_definitions()}
+    assert {"human_schedule_task", "human_watch_target", "human_reflection", "human_invoke_organ"} <= set(defs)
+
+    captured: list[tuple[str, dict]] = []
+
+    async def _fake_invoke(capability: str, payload: dict | None = None, **kwargs: object) -> dict:
+        captured.append((capability, dict(payload or {})))
+        return {"ok": True, "capability": capability, "payload": payload}
+
+    with patch("cortex.nerves.tools.human_adapter.invoke_organ_capability", side_effect=_fake_invoke):
+        out_sched = await execute_tool_async(
+            "human_schedule_task",
+            {
+                "op": "add",
+                "name": "nightly-reflect",
+                "cron_expr": "0 3 * * *",
+                "action": "invoke_capability",
+                "action_capability": "system.reflect",
+            },
+            "",
+        )
+        assert '"ok": true' in out_sched.lower()
+        assert captured[-1][0] == "heart.schedule"
+        assert captured[-1][1]["job"]["action_capability"] == "system.reflect"
+
+        out_watch = await execute_tool_async(
+            "human_watch_target",
+            {
+                "op": "add",
+                "name": "spot-price",
+                "kind": "json_watch",
+                "target": "https://api.example.test/spot.json",
+                "json_path": "market.eur_mwh",
+                "max_value": 5.0,
+            },
+            "",
+        )
+        assert '"ok": true' in out_watch.lower()
+        assert captured[-1][0] == "heart.watch"
+        assert captured[-1][1]["job"]["kind"] == "json_watch"
+        assert captured[-1][1]["job"]["max_value"] == 5.0
+
+        out_refl = await execute_tool_async("human_reflection", {"op": "run_now"}, "")
+        assert '"ok": true' in out_refl.lower()
+        assert captured[-1][0] == "system.reflect"
+    print("test_typed_heart_and_reflection_tool_schemas passed!")
+
+
 async def _run_all() -> None:
     await _test_standalone_mode_has_zero_side_effects()
     await _test_zero_config_attach_proprioception_reattach_and_control_route()
     _test_resource_profile_dynamic_model_scaling()
+    await _test_typed_heart_and_reflection_tool_schemas()
 
 
 if __name__ == "__main__":
