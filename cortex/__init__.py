@@ -1,4 +1,4 @@
-"""br.ai.n — Modular neuroanatomical core (`cortex/`) for local and hybrid AI orchestration.
+"""br.ai.n - Modular neuroanatomical core (`cortex/`) for local and hybrid AI orchestration.
 
 Subsystems:
 - cortex.prefrontal:  Executive config (brain.toml), .env secrets, state, app composition root

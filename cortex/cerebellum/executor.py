@@ -362,7 +362,7 @@ async def _tool_kb_search(args: dict[str, Any], _ctx: ToolContext) -> str:
     hits = kb_store.search(query, namespace=namespace, kind=kind, limit=6)
     if not hits:
         return f"No KB entries found for '{query}'."
-    return "\n\n".join(f"### {h.namespace}/{h.kind}/{h.id} — {h.title}\n{h.content[:1200]}" for h in hits)
+    return "\n\n".join(f"### {h.namespace}/{h.kind}/{h.id} - {h.title}\n{h.content[:1200]}" for h in hits)
 
 
 @build_tool_registry.register(

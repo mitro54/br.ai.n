@@ -14,7 +14,7 @@ The `br.ai.n` Telegram bot runs on your **always-on Raspberry Pi** alongside `ro
    ```text
    123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
    ```
-   Keep this secret — it goes **only** into `.env` on the Raspberry Pi.
+   Keep this secret - it goes **only** into `.env` on the Raspberry Pi.
 
 ---
 
@@ -34,7 +34,7 @@ For security, the bot ignores every message unless the sender's numeric Telegram
 SSH into your Raspberry Pi, open `.env` in your `br.ai.n` repo directory, and add:
 
 ```dotenv
-# Telegram Bot (Pi-hosted — secrets live ONLY in .env)
+# Telegram Bot (Pi-hosted - secrets live ONLY in .env)
 TELEGRAM_BOT_TOKEN=123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 TELEGRAM_ALLOWED_USER_IDS=123456789
 
@@ -151,7 +151,7 @@ Send any plain text message to chat with your currently selected model (defaults
 ### Proactive Build Notifications
 While the bot is running, it polls `/api/v1/control/projects` every ~15 seconds and automatically messages all authorized `TELEGRAM_ALLOWED_USER_IDS` when any project transitions to:
 - `awaiting_approval` (Action Plan ready for review)
-- `paused` (Phase checkpoint reached — ready for testing/steering)
+- `paused` (Phase checkpoint reached - ready for testing/steering)
 - `failed` (Step error with blocker summary)
 - `completed` (Build finished & ready for `/promote`)
 

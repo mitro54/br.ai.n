@@ -112,7 +112,7 @@ export function StatusBar({ status, onRefresh, onToast }: Props) {
             <button
               disabled={busyAction || isOffline}
               onClick={() => runAction(() => cortexApi.stopGui(false))}
-              title="Stop gdm3 (Headless VRAM mode — guarded if user logged in)"
+              title="Stop gdm3 (Headless VRAM mode - guarded if user logged in)"
               className="flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] text-slate-200 hover:bg-slate-800 disabled:opacity-40 sm:min-h-0 sm:px-2.5 sm:text-xs"
             >
               <MonitorOff className="h-3.5 w-3.5 shrink-0 text-amber-400" />

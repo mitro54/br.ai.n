@@ -76,7 +76,7 @@ http_client: httpx.AsyncClient = None
 _desktop_online: bool = False
 _last_desktop_check: float = 0
 _desktop_check_interval = 30  # Cache desktop status for 30s
-_expert_warm_until: float = 0  # Mirrors desktop's expert_warm_until — skips triage while warm
+_expert_warm_until: float = 0  # Mirrors desktop's expert_warm_until - skips triage while warm
 _wake_lock: asyncio.Lock | None = None
 
 
@@ -153,10 +153,10 @@ else:
                 html = (
                     "<!doctype html><html><head><meta charset='UTF-8'>"
                     "<meta name='viewport' content='width=device-width,initial-scale=1.0'>"
-                    "<title>br.ai.n Dashboard — Desktop Offline</title></head>"
+                    "<title>br.ai.n Dashboard - Desktop Offline</title></head>"
                     "<body style='font-family:system-ui,-apple-system,sans-serif;background:#020617;color:#e2e8f0;margin:0;padding:1.25rem'>"
                     "<div style='max-width:480px;margin:2rem auto;background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:1.5rem'>"
-                    "<h2 style='margin-top:0;font-size:1.25rem'>br.ai.n Dashboard — Desktop Offline</h2>"
+                    "<h2 style='margin-top:0;font-size:1.25rem'>br.ai.n Dashboard - Desktop Offline</h2>"
                     "<p style='color:#cbd5e1;font-size:0.95rem;line-height:1.5'>The Dashboard is not built locally on this Pi and the Desktop PC is currently asleep.</p>"
                     "<button onclick=\"fetch('/wake-desktop').then(r=>r.json()).then(d=>{document.getElementById('s').textContent=d.message||'Waking...';setTimeout(()=>location.reload(),8000)})\" "
                     "style='width:100%;background:#0891b2;color:#fff;border:0;padding:12px 16px;border-radius:8px;cursor:pointer;font-weight:600;font-size:0.95rem'>"
@@ -687,7 +687,7 @@ def _error_chunk(msg: str, is_native: bool) -> bytes:
 async def _proxy_stream_local(url: str, body: dict, is_native: bool):
     """
     Stream proxy to local Ollama on the Pi.
-    Minimal processing — just rewrites the model name to 'Bob'.
+    Minimal processing - just rewrites the model name to 'Bob'.
     No syntax scrubbing needed (1.5B doesn't hallucinate nested XML tags).
     """
     try:
@@ -735,7 +735,7 @@ async def _proxy_stream_local(url: str, body: dict, is_native: bool):
 async def _proxy_stream_desktop(url: str, body: dict, is_native: bool, headers: dict):
     """
     Transparent stream proxy to the desktop orchestrator.
-    Zero processing — the desktop already handles model name rewriting and scrubbing.
+    Zero processing - the desktop already handles model name rewriting and scrubbing.
     """
     try:
         async with http_client.stream("POST", url, json=body, headers=headers, timeout=600.0) as resp:
@@ -747,11 +747,11 @@ async def _proxy_stream_desktop(url: str, body: dict, is_native: bool, headers: 
                 yield _error_chunk(f"Desktop error: {error_body[:200]}", is_native)
                 return
 
-            # Pure byte passthrough — desktop already handles everything
+            # Pure byte passthrough - desktop already handles everything
             async for chunk in resp.aiter_bytes():
                 yield chunk
     except httpx.ConnectError:
-        logger.error("Desktop connection refused — orchestrator may not be running.")
+        logger.error("Desktop connection refused - orchestrator may not be running.")
         yield _error_chunk("Desktop orchestrator is not responding. It may still be starting up.", is_native)
     except Exception as e:  # noqa: BLE001
         logger.error(f"Desktop stream error: {e}")
@@ -1006,7 +1006,7 @@ async def route_request(request: Request):
     # If the desktop expert was recently invoked, skip triage and forward directly.
     # This ensures follow-up questions go to the expert without re-triaging.
     if _is_expert_warm():
-        logger.info("Expert is warm — forwarding directly to desktop (skipping triage).")
+        logger.info("Expert is warm - forwarding directly to desktop (skipping triage).")
         return await _forward_to_desktop(body, path, is_native, is_streaming)
 
     # --- Step 3: LLM-based triage (complexity analysis) ---
@@ -1018,7 +1018,7 @@ async def route_request(request: Request):
         _set_expert_warm()
         return await _forward_to_desktop(body, path, is_native, is_streaming)
 
-    # Simple enough — handle locally on the Pi
+    # Simple enough - handle locally on the Pi
     keep_alive = "5m" if analysis.get("followups") else "2m"
     return await _handle_locally(body, path, is_native, is_streaming, keep_alive=keep_alive)
 

@@ -1,4 +1,4 @@
-# AGENTS.md — Agent-Optimized Guide to `br.ai.n` (`cortex/`)
+# AGENTS.md - Agent-Optimized Guide to `br.ai.n` (`cortex/`)
 
 > Machine-first architecture contract for coding agents working on `br.ai.n` (`cortex/`).
 > Companion index: `llms.txt` | Schemas: `docs/schemas/brain_config.schema.json`, `docs/schemas/project_state.schema.json`.
@@ -26,7 +26,7 @@
 
 ## 2. Hard Invariants (Never Violate)
 
-1. **Zero secrets in `brain.toml` or KB:** Every secret lives in `.env` and is referenced only by `*_env` name. `assert_no_inline_secrets()` and `assert_safe_ingest_path()` enforce this — never weaken them.
+1. **Zero secrets in `brain.toml` or KB:** Every secret lives in `.env` and is referenced only by `*_env` name. `assert_no_inline_secrets()` and `assert_safe_ingest_path()` enforce this - never weaken them.
 2. **Desktop is Source of Truth:** Pi Router only pulls sanitized read-only snapshots (`/api/v1/control/sync-snapshot`) and proxies mutations to Desktop.
 3. **Single-GPU Safety:** Local GPU inference is serialized via `state.gpu_lock` and `swarm_local_concurrency=1`. Paid API calls bypass `gpu_lock` so they never thrash local VRAM.
 4. **Active-Session Display Guard:** `stop_gui(force=False)` MUST check `loginctl` and refuse to kill `gdm3` if a real graphical user session (`Type=wayland|x11`, `Class=user`) is active.

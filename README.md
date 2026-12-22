@@ -17,10 +17,10 @@ Bob the Builder, Bob Ross or even Uncle Bob, any way works. If you truly want to
 - **Checkpointed Builds & Subagent Swarms:** Editable Action Plans with selectable options, Phase 1 checkpoints, pause/redirect/resume at any moment, live SSE agent activity feed, pluggable `ToolRegistry`, provider-aware sequential/parallel swarms, external git repo adoption, and host promotion.
 - **Unified Knowledge Base (`kb/`):** Shared skills, tools, subagents, prompts, and docs backed by SQLite FTS5, SSRF/secret-safe web & local folder ingestion, selective namespace merge with dry-run diff previews, and Open WebUI tool/prompt sync.
 - **Multiple Interfaces:**
-  - **Web Dashboard (`/dashboard`)** — Vite + React 19 + TypeScript + Tailwind v4
-  - **Open WebUI** — Full chat, web search (SearXNG), RAG, and ComfyUI image generation
-  - **Telegram Bot (Pi-hosted)** — Multi-model chat, host/build controls, proactive build alerts, and optional Open WebUI chat/tool sync
-  - **VS Code Extension (`vscode-extension/`)** — Live `.brain/state.json` audit tree, Action Plan controls, arbitrary repo adoption, and Open WebUI-synced Project Chat sidebar
+  - **Web Dashboard (`/dashboard`)** - Vite + React 19 + TypeScript + Tailwind v4
+  - **Open WebUI** - Full chat, web search (SearXNG), RAG, and ComfyUI image generation
+  - **Telegram Bot (Pi-hosted)** - Multi-model chat, host/build controls, proactive build alerts, and optional Open WebUI chat/tool sync
+  - **VS Code Extension (`vscode-extension/`)** - Live `.brain/state.json` audit tree, Action Plan controls, arbitrary repo adoption, and Open WebUI-synced Project Chat sidebar
 
 ---
 

@@ -1,4 +1,4 @@
-# br.ai.n (2.0.0-alpha.1) — LLM / Agent Context Index
+# br.ai.n (2.0.0-alpha.1) - LLM / Agent Context Index
 
 > Modular local and hybrid AI orchestration system (`cortex/`).
 > Desktop is the source of truth (`brain.toml`); all secrets live strictly in `.env`.

@@ -2,15 +2,15 @@
 set -euo pipefail
 
 # =============================================================================
-# br.ai.n · Cortex — Standardized Cross-Machine One-Shot Installer
+# br.ai.n · Cortex - Standardized Cross-Machine One-Shot Installer
 # =============================================================================
 # Reproducibly installs & verifies br.ai.n on any new Linux / WSL2 / Raspberry Pi host.
 #
 # Profiles:
-#   standalone  — Full 1-device Desktop (GPU + Orchestrator + Dashboard + Open WebUI + ComfyUI)
-#   worker      — 2-device Desktop Worker (GPU + Orchestrator + Dashboard + ComfyUI; Pi runs WebUI)
-#   pi          — Always-on Raspberry Pi Router (Router + Open WebUI + Dashboard + optional Telegram)
-#   dev         — Lightweight developer/CI setup (Python .venv + Dashboard + VS Code ext + tests only)
+#   standalone  - Full 1-device Desktop (GPU + Orchestrator + Dashboard + Open WebUI + ComfyUI)
+#   worker      - 2-device Desktop Worker (GPU + Orchestrator + Dashboard + ComfyUI; Pi runs WebUI)
+#   pi          - Always-on Raspberry Pi Router (Router + Open WebUI + Dashboard + optional Telegram)
+#   dev         - Lightweight developer/CI setup (Python .venv + Dashboard + VS Code ext + tests only)
 #
 # Usage:
 #   ./installer/install.sh
@@ -68,13 +68,13 @@ if [[ -z "$PROFILE" ]]; then
         PROFILE="dev"
     else
         echo "========================================================"
-        echo "🧠 br.ai.n · Cortex — Cross-Machine Installer"
+        echo "🧠 br.ai.n · Cortex - Cross-Machine Installer"
         echo "========================================================"
         echo "Select installation profile:"
-        echo "  1) standalone  — Single Desktop PC (GPU + Open WebUI + Dashboard)"
-        echo "  2) worker      — 2-Device Desktop GPU Worker (Pi runs Router/WebUI)"
-        echo "  3) pi          — Raspberry Pi Always-On Router (+ Telegram Bot)"
-        echo "  4) dev         — Developer / Lightweight (venv + UI + Tests only)"
+        echo "  1) standalone  - Single Desktop PC (GPU + Open WebUI + Dashboard)"
+        echo "  2) worker      - 2-Device Desktop GPU Worker (Pi runs Router/WebUI)"
+        echo "  3) pi          - Raspberry Pi Always-On Router (+ Telegram Bot)"
+        echo "  4) dev         - Developer / Lightweight (venv + UI + Tests only)"
         read -rp "Choice [1-4, default=4]: " choice
         case "${choice:-4}" in
             1) PROFILE="standalone" ;;

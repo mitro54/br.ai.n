@@ -1,13 +1,13 @@
 """Backward-compatible entrypoint and module facade for `cortex/`.
 
 The Desktop orchestrator now lives in the modular neuroanatomical `cortex/` package:
-- `cortex.prefrontal`  — FastAPI app, `brain.toml` config, `.env` secrets, shared state
-- `cortex.brainstem`   — GPU/VRAM mutex, ComfyUI cleanup, node status
-- `cortex.synapses`    — Model registry, payload adaptation, `llama-server` lifecycle
-- `cortex.thalamus`    — Request triage and SSE/NDJSON stream relay
-- `cortex.hippocampus` — Workspace confinement, symbol skeletons, git clone
-- `cortex.cerebellum`  — Build pipeline orchestration & Docker watchdog
-- `cortex.nerves`      — Chat/model endpoints, tools, doctor, and Control Plane API
+- `cortex.prefrontal`  - FastAPI app, `brain.toml` config, `.env` secrets, shared state
+- `cortex.brainstem`   - GPU/VRAM mutex, ComfyUI cleanup, node status
+- `cortex.synapses`    - Model registry, payload adaptation, `llama-server` lifecycle
+- `cortex.thalamus`    - Request triage and SSE/NDJSON stream relay
+- `cortex.hippocampus` - Workspace confinement, symbol skeletons, git clone
+- `cortex.cerebellum`  - Build pipeline orchestration & Docker watchdog
+- `cortex.nerves`      - Chat/model endpoints, tools, doctor, and Control Plane API
 
 This shim preserves 100% compatibility with `start_desktop.sh`, `uvicorn orchestrator:app`,
 and all existing tests (including runtime state & monkeypatch forwarding).

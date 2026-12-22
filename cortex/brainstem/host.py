@@ -132,7 +132,7 @@ async def start_gui() -> dict[str, Any]:
             "ok": True,
             "already_running": False,
             "mode": "greeter_only",
-            "message": f"Desktop GUI (`{DISPLAY_SERVICE}`) started — screen is back on.",
+            "message": f"Desktop GUI (`{DISPLAY_SERVICE}`) started - screen is back on.",
         }
 
     logger.warning("Host Control: Failed to start %s (rc=%s): %s", DISPLAY_SERVICE, rc, err)
@@ -160,7 +160,7 @@ async def stop_gui(force: bool = False) -> dict[str, Any]:
     sessions = status["active_user_sessions"]
     if sessions and not force:
         users = ", ".join(sorted({s.get("Name", "user") for s in sessions}))
-        logger.warning("Host Control: Refused to stop %s — active user session(s): %s", DISPLAY_SERVICE, users)
+        logger.warning("Host Control: Refused to stop %s - active user session(s): %s", DISPLAY_SERVICE, users)
         return {
             "ok": False,
             "blocked_by_user_session": True,
@@ -179,7 +179,7 @@ async def stop_gui(force: bool = False) -> dict[str, Any]:
             "ok": True,
             "already_stopped": False,
             "mode": "headless",
-            "message": f"Desktop GUI (`{DISPLAY_SERVICE}`) stopped — switched to headless mode to free VRAM.",
+            "message": f"Desktop GUI (`{DISPLAY_SERVICE}`) stopped - switched to headless mode to free VRAM.",
         }
 
     logger.warning("Host Control: Failed to stop %s (rc=%s): %s", DISPLAY_SERVICE, rc, err)

@@ -423,7 +423,7 @@ class ProjectChatViewProvider implements vscode.WebviewViewProvider {
     </div>
   </div>
 
-  <div id="log"><div class="hint">Discuss this project here — when OPENWEBUI_API_KEY is set, this thread syncs live with Open WebUI &amp; Telegram.</div></div>
+  <div id="log"><div class="hint">Discuss this project here - when OPENWEBUI_API_KEY is set, this thread syncs live with Open WebUI &amp; Telegram.</div></div>
 
   <textarea id="input" placeholder="Ask about this project, architecture, bugs, or next steps... (Ctrl+Enter to send)"></textarea>
   <button id="sendBtn">Send</button>

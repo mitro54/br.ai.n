@@ -283,7 +283,7 @@ def format_routing_markdown() -> str:
     lines.append("| Provider | Enabled | Key Set | Default Model | Today / Budget |")
     lines.append("| :--- | :---: | :---: | :--- | :---: |")
     for p in snap["paid_providers"]:
-        en = "✅" if p["enabled"] else "— "
+        en = "✅" if p["enabled"] else " -  "
         key_ok = "🔑" if p["secret_configured"] else "❌"
         lines.append(
             f"| `{p['name']}` | {en} | {key_ok} | `{p['default_model']}` | "

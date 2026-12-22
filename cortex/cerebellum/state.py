@@ -165,7 +165,7 @@ def summarize_state_markdown(build_state: ProjectBuildState) -> str:
     """Render an actionable human-readable insights summary of exact build state."""
     prog = build_state.progress_summary()
     lines = [
-        f"📋 **Project `{build_state.project_name}` — Build State (`{build_state.lifecycle}`)**",
+        f"📋 **Project `{build_state.project_name}` - Build State (`{build_state.lifecycle}`)**",
         f"- **Goal:** {build_state.goal or '_(none set)_'}",
         f"- **Progress:** `{prog['steps_completed']}/{prog['steps_total']}` steps completed"
         + (f" | **Active:** `{build_state.active_step_id}`" if build_state.active_step_id else "")
@@ -192,9 +192,9 @@ def summarize_state_markdown(build_state: ProjectBuildState) -> str:
         }
         for step in build_state.steps:
             cp = " `[CHECKPOINT]`" if step.checkpoint_after else ""
-            err = f" — _Error: {step.last_error}_" if step.last_error else ""
+            err = f" - _Error: {step.last_error}_" if step.last_error else ""
             lines.append(
-                f"{icons.get(step.status, '⬜')} **Phase {step.phase} · `{step.id}`** — {step.title}{cp}{err}"
+                f"{icons.get(step.status, '⬜')} **Phase {step.phase} · `{step.id}`** - {step.title}{cp}{err}"
             )
 
     if build_state.components:

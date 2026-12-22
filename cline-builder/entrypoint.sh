@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# Multi-Agent Cline Builder Pipeline — Entrypoint
+# Multi-Agent Cline Builder Pipeline - Entrypoint
 # =============================================================================
 # Three-phase pipeline:
 #   Phase 1: Multi-pass context distillation (Architect → Engineer → Safety)
@@ -129,7 +129,7 @@ echo "🔌 Checking backend connectivity..."
 DEFAULT_HOST=$(jq -r '.ollama_host // "http://host.docker.internal:11434"' "$CONFIG_PATH")
 ORCHESTRATOR_URL="${ORCHESTRATOR_URL:-http://host.docker.internal:8000}"
 
-# Get base_urls paired with their provider type (skip llamacpp — orchestrator manages those on demand)
+# Get base_urls paired with their provider type (skip llamacpp - orchestrator manages those on demand)
 PROVIDER_URLS=$(jq -r --arg dh "$DEFAULT_HOST" '
   [.models | to_entries[] | .value |
     if type == "object" then
@@ -255,7 +255,7 @@ setup_git_safety() {
     
     # Try to initialize if missing, but don't fail if we can't
     if [ ! -d ".git" ]; then
-        # Project has no git — initialize for local snapshot only
+        # Project has no git - initialize for local snapshot only
         if git init -q 2>/dev/null; then
             git config user.email "builder@local" 2>/dev/null || true
             git config user.name "Cline Builder" 2>/dev/null || true

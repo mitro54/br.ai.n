@@ -1,7 +1,7 @@
 """Pluggable Tool Registry for `cortex.cerebellum` coding & automation agents.
 
 Allows registering new tools via `@build_tool_registry.register(...)` without modifying
-core step-executor dispatch logic — making the build pipeline cleanly extensible as the
+core step-executor dispatch logic - making the build pipeline cleanly extensible as the
 project scales up.
 """
 

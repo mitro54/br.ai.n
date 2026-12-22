@@ -427,7 +427,7 @@ async def proxy_ollama(request: Request):
                 return command_response("📁 No managed projects yet. Start one with `!plan <project-name> <goal>`.", is_streaming, is_native)
             lines = ["📁 **Managed Projects (`projects/`):**\n"]
             for p in plist:
-                lines.append(f"- `{p['name']}` — `{p['lifecycle']}` ({p.get('steps_completed', 0)}/{p.get('steps_total', 0)} steps)")
+                lines.append(f"- `{p['name']}` - `{p['lifecycle']}` ({p.get('steps_completed', 0)}/{p.get('steps_total', 0)} steps)")
             return command_response("\n".join(lines), is_streaming, is_native)
         elif prompt_lower.startswith("!plan"):
             raw = extract_message_text(messages[-1].get("content")).strip()
@@ -527,7 +527,7 @@ async def proxy_ollama(request: Request):
                     )
                 lines = [f"📚 **Knowledge Base (`{len(entries)}` entries, namespaces: {', '.join(namespaces)}):**\n"]
                 for e in entries[:25]:
-                    lines.append(f"- `{e.namespace}/{e.kind}/{e.id}` — **{e.title}**")
+                    lines.append(f"- `{e.namespace}/{e.kind}/{e.id}` - **{e.title}**")
                 return command_response("\n".join(lines), is_streaming, is_native)
 
             if sub == "search" and rest:
@@ -536,7 +536,7 @@ async def proxy_ollama(request: Request):
                     return command_response(f"🔎 No KB matches for `{rest}`.", is_streaming, is_native)
                 lines = [f"🔎 **KB Search (`{rest}`):**\n"]
                 for e in hits:
-                    lines.append(f"- `{e.namespace}/{e.kind}/{e.id}` — **{e.title}**: {e.summary[:120]}")
+                    lines.append(f"- `{e.namespace}/{e.kind}/{e.id}` - **{e.title}**: {e.summary[:120]}")
                 return command_response("\n".join(lines), is_streaming, is_native)
 
             if sub == "save" and "::" in rest:

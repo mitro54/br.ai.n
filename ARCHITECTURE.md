@@ -11,7 +11,7 @@
 The system supports a split deployment across two physical nodes:
 
 * **Router Node (Raspberry Pi 5, 8GB):** Always-on network entry point. Runs `router.py`, Open WebUI, SearXNG, and the local triage model (`qwen2.5:1.5b` via Ollama on CPU). Handles simple queries locally, syncs the Desktop's model dropdown list (persisted to `.desktop_models_cache.json` when the Desktop is asleep), and forwards complex or explicitly selected Desktop models.
-* **Desktop Node (RTX 4090, 24GB VRAM, or Headless Linux GPU Server):** GPU powerhouse. Runs `orchestrator.py`, managed `llama-server` / Ollama experts (35B MoE), ComfyUI, and the `cline-builder` pipeline. Can be asleep — the Pi wakes it via a serialized Wake-on-LAN lock (`_wake_lock`) + parameterized SSH (`create_subprocess_exec`) when heavy tasks arrive.
+* **Desktop Node (RTX 4090, 24GB VRAM, or Headless Linux GPU Server):** GPU powerhouse. Runs `orchestrator.py`, managed `llama-server` / Ollama experts (35B MoE), ComfyUI, and the `cline-builder` pipeline. Can be asleep - the Pi wakes it via a serialized Wake-on-LAN lock (`_wake_lock`) + parameterized SSH (`create_subprocess_exec`) when heavy tasks arrive.
 * **Communication:** The Pi adds an `X-Forwarded-By-Router: true` header when proxying requests to the Desktop. The Desktop detects this header and skips its own triage, routing directly to the requested or default Expert model.
 * **Standalone Mode:** The Desktop's `orchestrator.py` works independently without the Pi. The header check is simply ignored when not present.
 
@@ -20,7 +20,7 @@ The system supports a split deployment across two physical nodes:
 ## 2. Hardware Guardrails & VRAM Budget
 The system operates on strict VRAM coordination so heavy workloads never collide:
 
-* **Reference GPU:** 1x NVIDIA RTX 4090 (24GB VRAM) — on Windows/WSL2 (~2.1–2.5GB display overhead) or headless Linux (full 24GB available).
+* **Reference GPU:** 1x NVIDIA RTX 4090 (24GB VRAM) - on Windows/WSL2 (~2.1–2.5GB display overhead) or headless Linux (full 24GB available).
 * **Default Expert Budget (Qwen 4 35B-A3B `UD-IQ4_XS` via `llama.cpp`):**
   * **Weights (GPU) + CPU-offloaded per-layer embeddings (`-ot per_layer_token_embd=CPU`):** ~19.1GB on GPU
   * **KV Cache (`102400` ctx @ `q8_0` + Flash Attention):** ~1.2GB

@@ -406,7 +406,7 @@ def format_scan_markdown(report: dict[str, Any]) -> str:
     gpu = report.get("gpu")
     if gpu:
         lines.append(
-            f"- **GPU:** `{gpu['name']}` — `{gpu['vram_used_mb']} / {gpu['vram_total_mb']} MiB` "
+            f"- **GPU:** `{gpu['name']}` - `{gpu['vram_used_mb']} / {gpu['vram_total_mb']} MiB` "
             f"used (`{gpu['vram_free_mb']} MiB` free, {gpu['temperature_c']}°C)"
         )
     else:
@@ -426,7 +426,7 @@ def format_scan_markdown(report: dict[str, Any]) -> str:
         lines.append("| :--- | :---: | :---: | :---: | :---: |")
         for m in models:
             if "error" in m:
-                lines.append(f"| `{m['name']}` | `{m['current_ctx_size']}` | — | Error: {m['error']} | — |")
+                lines.append(f"| `{m['name']}` | `{m['current_ctx_size']}` | - | Error: {m['error']} | - |")
                 continue
             g = m.get("gguf", {})
             rec = m.get("recommendations", {})

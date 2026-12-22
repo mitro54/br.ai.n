@@ -193,7 +193,7 @@ class HumanOrganAdapter:
 
     def _reset_to_standalone(self) -> None:
         if self.mode != "standalone":
-            logger.info("hu.ma.n Body unavailable — br.ai.n running in standalone mode.")
+            logger.info("hu.ma.n Body unavailable - br.ai.n running in standalone mode.")
         self.mode = "standalone"
         self.last_proprioception = None
         self.last_proprioception_prompt = ""
@@ -300,7 +300,7 @@ class HumanOrganAdapter:
                     await self._refresh_proprioception_with_client(client)
                     return True
                 if resp.status_code == 404:
-                    # Body restarted — re-attach transparently
+                    # Body restarted - re-attach transparently
                     return await self.try_attach()
         except (httpx.HTTPError, OSError):
             pass

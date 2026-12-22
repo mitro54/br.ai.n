@@ -4,8 +4,8 @@ Runs on the always-on Raspberry Pi (talking to the local Pi Router at `http://lo
 or directly to Desktop in standalone mode via `BRAIN_API_URL`).
 
 Secrets (strictly in `.env`):
-- `TELEGRAM_BOT_TOKEN`         — BotFather token
-- `TELEGRAM_ALLOWED_USER_IDS`  — Comma-separated numeric Telegram user/chat IDs allowed to interact
+- `TELEGRAM_BOT_TOKEN`         - BotFather token
+- `TELEGRAM_ALLOWED_USER_IDS`  - Comma-separated numeric Telegram user/chat IDs allowed to interact
 
 Capabilities:
 - Full conversational chat with Bob (preserving per-chat context like Open WebUI)
@@ -198,7 +198,7 @@ class BrainTelegramBot:
             gpu = desktop.get("gpu")
             if isinstance(gpu, dict):
                 lines.append(
-                    f"GPU: {gpu.get('name')} — {gpu.get('vram_used_mb')}/{gpu.get('vram_total_mb')} MiB ({gpu.get('temperature_c')}°C)"
+                    f"GPU: {gpu.get('name')} - {gpu.get('vram_used_mb')}/{gpu.get('vram_total_mb')} MiB ({gpu.get('temperature_c')}°C)"
                 )
             gui = desktop.get("gui")
             if isinstance(gui, dict):
@@ -237,19 +237,19 @@ class BrainTelegramBot:
                 f"🧠 br.ai.n Telegram Gateway (Model: {active_model})\n"
                 f"🔗 Open WebUI Bridge: {owui_state}\n\n"
                 "Model & Open WebUI Chat Controls:\n"
-                "  /models — List all available local & paid models\n"
-                "  /model <number|name> — Switch active model (e.g. Qwen4, Paid, or Bob)\n"
-                "  /chats — List recent Open WebUI sidebar chats\n"
-                "  /chat <number|id> — Attach Telegram to an Open WebUI chat\n"
-                "  /new [title] — Start a fresh synced chat thread\n"
-                "  /owui — Check Open WebUI bridge status & active thread link\n"
-                "  /clear — Reset chat session\n\n"
+                "  /models - List all available local & paid models\n"
+                "  /model <number|name> - Switch active model (e.g. Qwen4, Paid, or Bob)\n"
+                "  /chats - List recent Open WebUI sidebar chats\n"
+                "  /chat <number|id> - Attach Telegram to an Open WebUI chat\n"
+                "  /new [title] - Start a fresh synced chat thread\n"
+                "  /owui - Check Open WebUI bridge status & active thread link\n"
+                "  /clear - Reset chat session\n\n"
                 "Informational & Host Controls:\n"
-                "  /status — Online/Busy/Offline badge + GPU VRAM\n"
-                "  /wake — Wake Desktop PC via WoL\n"
-                "  /screen on | /screen off — Start/stop Desktop GUI\n"
-                "  /shutdown — Safe Desktop shutdown\n"
-                "  /routing — Routing policy matrix & daily spend\n\n"
+                "  /status - Online/Busy/Offline badge + GPU VRAM\n"
+                "  /wake - Wake Desktop PC via WoL\n"
+                "  /screen on | /screen off - Start/stop Desktop GUI\n"
+                "  /shutdown - Safe Desktop shutdown\n"
+                "  /routing - Routing policy matrix & daily spend\n\n"
                 "Build & Automation Controls:\n"
                 "  /projects, /plan <name> <goal>, /approve <name> [--all]\n"
                 "  /pause <name>, /resume <name>, /redirect <name> <note>, /promote <name>\n"

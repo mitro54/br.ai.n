@@ -27,7 +27,7 @@ MIN_KEEP_TURNS = 2
 MIN_KEEP_TOOL_STEPS = 2
 MAX_CACHE_ENTRIES = 128
 MAX_SUMMARY_INPUT_CHARS = 28000
-SUMMARY_MARKER = "[COMPACTED CONVERSATION SUMMARY — Earlier turns were summarized to fit context]"
+SUMMARY_MARKER = "[COMPACTED CONVERSATION SUMMARY - Earlier turns were summarized to fit context]"
 
 SUMMARY_SYSTEM_PROMPT = (
     "You are a concise technical context compactor. Summarize the evicted conversation turns "

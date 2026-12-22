@@ -106,7 +106,7 @@ def adopt_workspace_project(
 ) -> ProjectBuildState:
     """Adopt any existing local repo/folder into br.ai.n in-place (creating `.brain/state.json`).
 
-    Never modifies source code — only scans files into component audit entries and links
+    Never modifies source code - only scans files into component audit entries and links
     the folder in `projects/.linked_projects.json` so Builds, Dashboard, and VS Code work on it.
     """
     target = Path(os.path.expanduser(str(workspace_path))).resolve()
@@ -150,7 +150,7 @@ def adopt_workspace_project(
                     path=rel,
                     name=fname,
                     status="pending",
-                    reasons=["Existing workspace file — not yet audited/tested by br.ai.n"],
+                    reasons=["Existing workspace file - not yet audited/tested by br.ai.n"],
                 )
             scanned += 1
         if scanned >= max_scan_files:

@@ -15,7 +15,7 @@
 ## Quickstart: How to Run Everything
 
 ### 1. Browse These Docs Locally (Zensical)
-You do not need to install Zensical globally — run it straight through `uvx`:
+You do not need to install Zensical globally - run it straight through `uvx`:
 
 ```bash
 uvx zensical serve -a 0.0.0.0:8008

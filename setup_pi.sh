@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # =============================================================================
-# br.ai.n Router Node — One-Time Setup for Raspberry Pi
+# br.ai.n Router Node - One-Time Setup for Raspberry Pi
 # =============================================================================
 # Installs all dependencies, pulls models, and optionally creates a
 # systemd service for auto-start on boot.
@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 echo "========================================"
-echo "🧠 br.ai.n Router Node — Pi Setup"
+echo "🧠 br.ai.n Router Node - Pi Setup"
 echo "========================================"
 echo ""
 

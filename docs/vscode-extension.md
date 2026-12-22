@@ -22,7 +22,7 @@ This compiles TypeScript sources into `vscode-extension/out/extension.js`.
 
 You have two options:
 
-### Option A — Install Permanently via `.vsix` (Recommended)
+### Option A - Install Permanently via `.vsix` (Recommended)
 Package and install the extension into your regular VS Code installation:
 
 ```bash
@@ -33,7 +33,7 @@ code --install-extension brain-cortex-vscode-2.0.0.vsix
 
 Reload VS Code (`Ctrl+Shift+P` -> `Developer: Reload Window`).
 
-### Option B — Quick Test Without Installing (Extension Development Host)
+### Option B - Quick Test Without Installing (Extension Development Host)
 1. Open the `vscode-extension/` folder in VS Code.
 2. Press **`F5`** to launch an Extension Development Host window with the extension loaded.
 3. In that new window, open any project folder (for example, a project inside `projects/<name>`).
@@ -64,10 +64,10 @@ Open a project folder in VS Code and click the **circuit-board icon (`br.ai.n Co
    - Reads `.brain/state.json` from the open workspace and updates live via a file watcher whenever files change.
    - On any random git repo not yet tracked by `br.ai.n`, click **Adopt & Scan** (`br.ai.n: Adopt Current Workspace & Scan Files`) to index existing files in place (`pending`) without touching any source code.
    - Displays every tracked component with its status icon:
-     - `verified_audited` — Tests passed and audit complete
-     - `tests_passing` — Tests passing, awaiting final audit
-     - `needs_work` / `blocked` — Expand the item to read the exact failure reasons
-     - `pending` — Not yet executed/audited
+     - `verified_audited` - Tests passed and audit complete
+     - `tests_passing` - Tests passing, awaiting final audit
+     - `needs_work` / `blocked` - Expand the item to read the exact failure reasons
+     - `pending` - Not yet executed/audited
    - **Click any file** to jump straight to it in the editor.
 
 3. **Action Plan & Automations (`brain.stepsView`)**

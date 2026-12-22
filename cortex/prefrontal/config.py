@@ -197,7 +197,7 @@ class BrainConfig(BaseModel):
     def to_public_snapshot(self) -> dict[str, Any]:
         """Return a sanitized snapshot safe to sync to the Pi or expose in the Dashboard.
 
-        Contains zero secret values — only boolean `secret_configured` flags per provider.
+        Contains zero secret values - only boolean `secret_configured` flags per provider.
         """
         data = self.model_dump()
         for prov in data.get("paid_providers", {}).values():

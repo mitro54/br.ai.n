@@ -2,7 +2,7 @@
 
 # Desktop Node - AI Services Startup
 # Called remotely by the Pi router via SSH when heavy tasks arrive.
-# Only starts the orchestrator + ComfyUI (no Docker — Open WebUI runs on the Pi).
+# Only starts the orchestrator + ComfyUI (no Docker - Open WebUI runs on the Pi).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"

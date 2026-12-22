@@ -355,7 +355,7 @@ class BuildRunner:
                     agent_id=f"{st.project_name}:runner",
                     role="runner",
                     kind="checkpoint",
-                    message=f"Checkpoint reached after Phase {last_step.phase} ({last_step.id}) — ready for review/steering.",
+                    message=f"Checkpoint reached after Phase {last_step.phase} ({last_step.id}) - ready for review/steering.",
                 )
                 save_project_state(proj_dir, st)
                 return st

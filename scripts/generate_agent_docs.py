@@ -43,7 +43,7 @@ def generate() -> dict[str, Path]:
     ]
 
     llms_txt = "\n".join([
-        f"# br.ai.n ({__version__}) — LLM / Agent Context Index",
+        f"# br.ai.n ({__version__}) - LLM / Agent Context Index",
         "",
         "> Modular local and hybrid AI orchestration system (`cortex/`).",
         "> Desktop is the source of truth (`brain.toml`); all secrets live strictly in `.env`.",

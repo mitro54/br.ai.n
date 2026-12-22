@@ -1,6 +1,6 @@
 # Architecture & Neuroanatomy (`cortex/`)
 
-`br.ai.n` organizes its core backend under `cortex/` using neuroanatomical module boundaries. Each folder maps to a clear responsibility in a **strict 7-layer acyclic dependency graph (DAG)** — lower layers never import higher layers, so you can read, test, or extend any part in isolation.
+`br.ai.n` organizes its core backend under `cortex/` using neuroanatomical module boundaries. Each folder maps to a clear responsibility in a **strict 7-layer acyclic dependency graph (DAG)** - lower layers never import higher layers, so you can read, test, or extend any part in isolation.
 
 ---
 
@@ -63,15 +63,15 @@ flowchart TD
 
 ## 3. File-by-File Breakdown
 
-### Root — `cortex/app.py`
+### Root - `cortex/app.py`
 | File | What it does |
 | :--- | :--- |
 | `cortex/app.py` | Creates the FastAPI `app`, manages startup/shutdown (`lifespan`: HTTP clients, VRAM idle sweeper, catalog sync, clean subprocess teardown), mounts all `cortex.nerves` routers, and serves the built React SPA (`dashboard/dist/`) at `/dashboard`. |
 
 ---
 
-### L0 — `cortex/prefrontal/` *(Executive Config, Secrets & Shared State)*
-Leaf package — never imports from any other `cortex.*` layer.
+### L0 - `cortex/prefrontal/` *(Executive Config, Secrets & Shared State)*
+Leaf package - never imports from any other `cortex.*` layer.
 
 | File | What it does |
 | :--- | :--- |
@@ -81,7 +81,7 @@ Leaf package — never imports from any other `cortex.*` layer.
 
 ---
 
-### L1 — `cortex/brainstem/` *(Hardware, VRAM & Host Autonomics)*
+### L1 - `cortex/brainstem/` *(Hardware, VRAM & Host Autonomics)*
 Controls physical Desktop resources safely so single-GPU VRAM and live desktop sessions are protected.
 
 | File | What it does |
@@ -93,7 +93,7 @@ Controls physical Desktop resources safely so single-GPU VRAM and live desktop s
 
 ---
 
-### L2 — `cortex/synapses/` *(Model Backends & Dynamic Catalogs)*
+### L2 - `cortex/synapses/` *(Model Backends & Dynamic Catalogs)*
 Uniform interface to every local and cloud model.
 
 | File | What it does |
@@ -105,7 +105,7 @@ Uniform interface to every local and cloud model.
 
 ---
 
-### L3 — `cortex/thalamus/` *(Routing, Triage, Escalation & Streaming)*
+### L3 - `cortex/thalamus/` *(Routing, Triage, Escalation & Streaming)*
 Sits between incoming requests and model backends to route each task to the right local or paid model.
 
 | File | What it does |
@@ -117,7 +117,7 @@ Sits between incoming requests and model backends to route each task to the righ
 
 ---
 
-### L4 — `cortex/hippocampus/` *(Knowledge Base, Ingestion & Open WebUI Memory)*
+### L4 - `cortex/hippocampus/` *(Knowledge Base, Ingestion & Open WebUI Memory)*
 Persistent knowledge storage, safe content ingestion, and cross-interface conversation memory.
 
 | File | What it does |
@@ -131,7 +131,7 @@ Persistent knowledge storage, safe content ingestion, and cross-interface conver
 
 ---
 
-### L5 — `cortex/cerebellum/` *(Action Plans, Checkpointed Builds & Agent Swarms)*
+### L5 - `cortex/cerebellum/` *(Action Plans, Checkpointed Builds & Agent Swarms)*
 Turns goals into structured plans, executes code changes with real tools, tracks per-file audits, and coordinates multi-agent swarms.
 
 | File | What it does |
@@ -142,14 +142,14 @@ Turns goals into structured plans, executes code changes with real tools, tracks
 | `runner.py` | Pauseable, checkpointed, mid-flight redirectable build state machine (`BuildRunner`) supporting single-phase checkpoints (`approve(run_all=False)`), full runs, and parallel swarm phase batching. |
 | `executor.py` | Real LLM tool-calling coding step executor that reads/writes project files, searches/saves reusable KB entries, runs `uv`/test commands, and records component audit results. |
 | `tools_registry.py` | Pluggable `ToolRegistry` where built-in and future custom tools register schemas and async handlers for coding and automation agents. |
-| `swarm.py` | Provider-aware sequential and parallel subagent `SwarmRunner` — enforces `swarm_local_concurrency=1` for single-GPU safety while allowing parallel cloud calls (`swarm_cloud_concurrency`). |
+| `swarm.py` | Provider-aware sequential and parallel subagent `SwarmRunner` - enforces `swarm_local_concurrency=1` for single-GPU safety while allowing parallel cloud calls (`swarm_cloud_concurrency`). |
 | `telemetry.py` | Real-time pub/sub telemetry hub publishing per-agent status cards (`thinking`, `tool_call`, `verifying`, `completed`) and chronological activity events over SSE. |
 | `templates.py` | `uv`-first modular Python project scaffolding and out-of-isolation test verification helpers. |
 | `pipeline.py` | Legacy/Docker-isolated `cline-builder` pipeline coordination, safety checks, and container monitoring. |
 
 ---
 
-### L6 — `cortex/nerves/` *(External HTTP/SSE APIs, Chat Tools & Telegram Bot)*
+### L6 - `cortex/nerves/` *(External HTTP/SSE APIs, Chat Tools & Telegram Bot)*
 Thin boundary layer translating HTTP, SSE, and Telegram messages into calls against `cortex` layers.
 
 | File | What it does |
@@ -185,7 +185,7 @@ Thin boundary layer translating HTTP, SSE, and Telegram messages into calls agai
 
 ---
 
-## 5. Extension Guide — Where to Put New Things
+## 5. Extension Guide - Where to Put New Things
 
 | What you want to add | Where it goes |
 | :--- | :--- |
@@ -193,7 +193,7 @@ Thin boundary layer translating HTTP, SSE, and Telegram messages into calls agai
 | **New chat / Open WebUI / MCP tool** | Add to `cortex/nerves/tools.py` and/or `cline-builder/mcp_server.py`. |
 | **New local or cloud model adapter** | Add under `cortex/synapses/` (e.g., `paid.py` or a new adapter module) and wire into `registry.py` / `catalog.py`. |
 | **New automation, scheduler, or agent workflow** | Add a module under `cortex/cerebellum/`, emit progress via `telemetry.py`, and expose routes under `cortex/nerves/control/`. |
-| **New Control API endpoint** | Add to an existing `cortex/nerves/control/*.py` file or mount a new sub-router in `cortex/nerves/control/__init__.py` — `router.py` proxies it from the Pi automatically. |
+| **New Control API endpoint** | Add to an existing `cortex/nerves/control/*.py` file or mount a new sub-router in `cortex/nerves/control/__init__.py` - `router.py` proxies it from the Pi automatically. |
 | **New external client / frontend** | Talk to `/v1/chat/completions`, `/api/v1/control/*`, and `/api/v1/control/swarm/events` over your trusted LAN/Tailscale. |
 
 ---

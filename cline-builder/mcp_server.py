@@ -41,7 +41,7 @@ def execute_brain_kb_search(query: str, kind: str = "", namespace: str = "") -> 
                 return f"No br.ai.n KB entries matched '{query}'."
             lines = [f"### br.ai.n Unified KB Results (`{query}`)\n"]
             for e in entries:
-                lines.append(f"**{e['namespace']}/{e['kind']}/{e['id']} — {e['title']}**")
+                lines.append(f"**{e['namespace']}/{e['kind']}/{e['id']} - {e['title']}**")
                 lines.append(f"{e.get('content', '')[:1200]}\n")
             return "\n".join(lines)
     except Exception as e:  # noqa: BLE001

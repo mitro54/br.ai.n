@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# br.ai.n — Unified Updater Script (Desktop & Raspberry Pi)
+# br.ai.n - Unified Updater Script (Desktop & Raspberry Pi)
 # =============================================================================
 # Safely updates all installed components using uv where applicable:
 #   1. br.ai.n repository (git pull --ff-only if clean)
