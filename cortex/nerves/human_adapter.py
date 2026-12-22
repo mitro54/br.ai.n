@@ -17,6 +17,7 @@ import contextlib
 import logging
 import os
 import platform
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from cortex.prefrontal.state import state
 logger = logging.getLogger("Bob-HumanAdapter")
 
 _SELF_STATE_MARKER = "[hu.ma.n SELF-STATE]"
+_APPROVAL_ID_EXTRACT_RE = re.compile(r"\[approval_id=(apr-[a-f0-9]{6,24})\]")
 
 
 def _default_socket_path() -> Path:
@@ -361,15 +363,75 @@ class HumanOrganAdapter:
             "proprioception": self.last_proprioception,
         }
 
+    async def wait_for_approval(
+        self,
+        approval_id: str,
+        *,
+        timeout_s: float = 90.0,
+    ) -> dict[str, Any]:
+        """Await an event-driven owner decision for `approval_id` on `hu.ma.n`."""
+        client = self._build_client()
+        if client is None:
+            raise RuntimeError("hu.ma.n Body is not reachable.")
+        async with client:
+            resp = await client.get(
+                f"/v1/approvals/{approval_id}/wait",
+                params={"timeout_s": max(0.05, min(float(timeout_s), 300.0))},
+                timeout=max(10.0, float(timeout_s) + 10.0),
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(f"Approval wait failed ({resp.status_code}): {resp.text[:200]}")
+            return resp.json()
+
+    async def _best_effort_notify_approval(self, approval_id: str, capability: str, detail: str) -> None:
+        """Push an immediate approval alert to HUD (`vision.confirm_prompt`) and Telegram if configured."""
+        client = self._build_client()
+        if client is not None:
+            with contextlib.suppress(Exception):
+                async with client:
+                    await client.post(
+                        "/v1/capabilities/vision.confirm_prompt/invoke",
+                        json={
+                            "payload": {
+                                "prompt_id": approval_id,
+                                "title": f"Approve {capability}?",
+                                "detail": detail[:200],
+                                "capability": capability,
+                            },
+                            "timeout_s": 3.0,
+                        },
+                        timeout=4.0,
+                    )
+        with contextlib.suppress(Exception):
+            from cortex.nerves.telegram_bot import send_telegram_notification
+            from cortex.prefrontal.secrets import resolve_secret
+
+            if resolve_secret("TELEGRAM_BOT_TOKEN"):
+                await send_telegram_notification(
+                    text=(
+                        f"🔐 Approval needed (`{approval_id}`): `{capability}`\n"
+                        f"{detail[:220]}\n"
+                        f"Reply `/approve_action {approval_id}` or `/deny_action {approval_id}` "
+                        "(or click Approve in the Dashboard)."
+                    )
+                )
+
     async def invoke_organ_capability(
         self,
         capability: str,
         payload: dict[str, Any] | None = None,
         *,
         turn_id: str | None = None,
+        approval_id: str | None = None,
         timeout_s: float = 60.0,
+        wait_for_approval: bool = False,
+        approval_timeout_s: float = 90.0,
     ) -> dict[str, Any]:
-        """Invoke any attached `hu.ma.n` organ capability live over the Body RPC Push Bus."""
+        """Invoke any attached `hu.ma.n` organ capability live over the Body RPC Push Bus.
+
+        When `wait_for_approval=True` and `hu.ma.n` returns 403 with `[approval_id=apr-...]`,
+        automatically notifies the owner, awaits their decision, and retries the exact call seamlessly.
+        """
         client = self._build_client()
         if client is None:
             raise RuntimeError("hu.ma.n Body is not reachable (br.ai.n is running standalone).")
@@ -379,10 +441,37 @@ class HumanOrganAdapter:
         }
         if turn_id:
             body_req["turn_id"] = turn_id
+        if approval_id:
+            body_req["approval_id"] = approval_id
+
         async with client:
             resp = await client.post(f"/v1/capabilities/{capability}/invoke", json=body_req, timeout=timeout_s + 5.0)
             if resp.status_code == 403:
-                raise PermissionError(resp.json().get("detail", "Blocked by hu.ma.n Immune Taint Gate."))
+                detail = str(resp.json().get("detail", "Blocked by hu.ma.n Immune Taint Gate."))
+                match = _APPROVAL_ID_EXTRACT_RE.search(detail)
+                if wait_for_approval and match and not approval_id and approval_timeout_s > 0:
+                    pending_id = match.group(1)
+                    await self._best_effort_notify_approval(pending_id, capability, detail)
+                    decision = await self.wait_for_approval(pending_id, timeout_s=approval_timeout_s)
+                    status = str(decision.get("status", "pending"))
+                    if status == "approved":
+                        retry_req = {**body_req, "approval_id": pending_id}
+                        retry_resp = await client.post(
+                            f"/v1/capabilities/{capability}/invoke",
+                            json=retry_req,
+                            timeout=timeout_s + 5.0,
+                        )
+                        if retry_resp.status_code == 200:
+                            return retry_resp.json()
+                        raise PermissionError(
+                            str(retry_resp.json().get("detail", f"Approved retry failed ({retry_resp.status_code})"))
+                        )
+                    if status == "denied":
+                        raise PermissionError(f"Owner denied capability '{capability}' ({pending_id}).")
+                    raise PermissionError(
+                        f"Timed out waiting for owner approval ({pending_id}) for '{capability}'."
+                    )
+                raise PermissionError(detail)
             if resp.status_code != 200:
                 raise RuntimeError(f"hu.ma.n invoke '{capability}' failed ({resp.status_code}): {resp.text[:240]}")
             return resp.json()

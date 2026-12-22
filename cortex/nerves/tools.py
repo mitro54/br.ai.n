@@ -106,12 +106,15 @@ async def execute_tool_async(name: str, args: dict, project_dir: str) -> str:
         capability = str(args.get("capability", "")).strip()
         if not capability:
             return "Error: human_invoke_organ requires a non-empty 'capability'."
+        wait_s = float(os.getenv("BRAIN_APPROVAL_WAIT_SECONDS", "90"))
         try:
             res = await human_adapter.invoke_organ_capability(
                 capability,
                 payload=args.get("payload") if isinstance(args.get("payload"), dict) else {},
                 turn_id=args.get("turn_id"),
                 timeout_s=float(args.get("timeout_s", 60.0)),
+                wait_for_approval=wait_s > 0,
+                approval_timeout_s=wait_s,
             )
             return json.dumps(res, ensure_ascii=False)[:6000]
         except PermissionError as exc:
