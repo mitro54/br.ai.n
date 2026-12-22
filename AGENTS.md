@@ -10,7 +10,8 @@
 | `brain.toml` | Single non-secret settings file (Desktop = source of truth) | `[node]`, `[paths]`, `[hardware]`, `[models]`, `[routing]`, `[builder]`, `[paid_providers]` |
 | `.env` | **ALL secrets only** (gitignored, `chmod 600`) | `*_API_KEY`, `WAKER_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS` |
 | `orchestrator.py` | Thin backward-compatible Desktop ASGI shim | `app`, `create_app`, facade over `cortex.*` |
-| `router.py` | Pi always-on edge router, WoL, SSH fallback, read-only sync cache | `app`, `/api/v1/control/*` proxies |
+| `router.py` | Thin backward-compatible Pi Edge Router shim | `app`, `create_app`, facade over `cortex.edge.*` |
+| `cortex/edge/` | Modular Pi always-on edge router: state/caches, WoL/SSH, triage, paid-on-Pi, routes | `state.py`, `wol.py`, `triage.py`, `forwarding.py`, `routes.py` |
 | `cortex/app.py` | FastAPI composition root mounting routers + `/dashboard` | `app`, `create_app`, `lifespan` |
 | `cortex/prefrontal/` | Leaf executive config, `.env` secret guard & write-only manager, runtime state | `config.py`, `secrets.py`, `state.py` |
 | `cortex/brainstem/` | Hardware/autonomic controls: VRAM mutex, GGUF/VRAM scanner, ComfyUI, `gdm3`, `poweroff`, status | `vram.py`, `host.py`, `status.py`, `scanner.py` |
