@@ -12,7 +12,11 @@ All interfaces (Dashboard, Telegram, VS Code, and Pi Router) communicate through
 - `GET /api/v1/control/host/gui` - Inspect `gdm3` & active graphical sessions
 - `POST /api/v1/control/host/gui/start` - Start `gdm3` (turn screen back on)
 - `POST /api/v1/control/host/gui/stop` - Stop `gdm3` (returns `409` if human desktop session is open unless `{"force": true}`)
+- `POST /api/v1/control/host/vram/free` - Immediately unload active local LLM models and release ComfyUI GPU cache
 - `POST /api/v1/control/host/shutdown` - Cleanly unload models and power off (returns `409` if building/busy unless `{"force": true}`)
+- `GET /api/v1/control/body` & `POST /api/v1/control/body/invoke` - Inspect `hu.ma.n` Body attachment status and invoke attached organ capabilities via RPC
+- `GET/POST/PUT /api/v1/control/human/{subpath}` - Allowlisted 24/7 proxy to `hu.ma.n` Action Policies, Approvals, Audit, and Organs (on Pi Hub or Desktop)
+- `POST /api/v1/control/notify/telegram` - Send proactive owner text or `vo.ic.e` synthesized voice notes (auto-relays via Pi `POST /api/v1/relay/telegram` when Telegram secrets live on Pi)
 
 ## Routing, Dynamic Paid Catalogs & Write-Only Secrets (`control/routing.py`)
 - `GET /api/v1/control/routing` - Subsystem policy matrix, per-subsystem model overrides, local & dynamically synced paid catalogs
@@ -28,6 +32,7 @@ All interfaces (Dashboard, Telegram, VS Code, and Pi Router) communicate through
 - `GET /api/v1/control/projects` - List managed projects under `projects/` plus adopted external repositories
 - `POST /api/v1/control/projects/adopt` - Adopt any existing local repository/workspace in place (creates `.brain/state.json` and links it)
 - `GET /api/v1/control/projects/{name}/state` - Full `.brain/state.json`
+- `GET /api/v1/control/projects/{name}/review` - Generate `CHECKPOINT_REVIEW.md` summarizing built files, next phase, and exact test command
 - `POST /api/v1/control/projects/{name}/plan` - Generate editable Action Plan + selectable options
 - `PATCH /api/v1/control/projects/{name}/plan` - Modify plan options, steps, phase checkpoint, or steering notes
 - `POST /api/v1/control/projects/{name}/approve` - Approve & run up to checkpoint (`{"run_all": false}`)

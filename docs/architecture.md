@@ -76,7 +76,8 @@ Leaf package - never imports from any other `cortex.*` layer.
 | File | What it does |
 | :--- | :--- |
 | `config.py` | Defines the typed `BrainConfig` schema (`node`, `paths`, `hardware`, `models`, `routing`, `builder`, `paid_providers`), loads/validates `brain.toml`, merges legacy `models.json`, and persists config updates atomically. |
-| `secrets.py` | Enforces the **zero-secrets-in-config** invariant (`assert_no_inline_secrets()`), reads API keys strictly from `.env`, and provides write-only `set_env_secret()` / `clear_env_secret()` (`chmod 600`) so secrets never leave the Desktop `.env`. |
+| `secrets.py` | Enforces the **zero-secrets-in-config** invariant (`assert_no_inline_secrets()`), reads API keys strictly from `.env`, redacts leaked secret patterns (`redact_secrets_in_text()`), and provides write-only `set_env_secret()` / `clear_env_secret()` (`chmod 600`) so secrets never leave `.env`. |
+| `http_guard.py` | Drive-by browser CSRF (`Origin` / `Sec-Fetch-Site`) and DNS-rebinding (`Host`) middleware + LAN/Tailscale CORS regex mounted on both Desktop (`cortex/app.py`) and Pi (`cortex/edge/routes.py`). |
 | `state.py` | Holds shared runtime singletons (`gpu_lock` mutex, shared `httpx.AsyncClient`, active inference counters, and live state references) used across layers. |
 
 ---
@@ -161,9 +162,9 @@ Thin boundary layer translating HTTP, SSE, and Telegram messages into calls agai
 | `internal.py` | Internal lifecycle endpoints (`/health`, `/v1/shutdown_expert`, `/internal/model/*`). |
 | `telegram_bot.py` | Always-on Pi-hosted Telegram bot with strict numeric user-ID allowlist, model switching (`/models`, `/model`), Open WebUI synced chats (`/chats`, `/chat`, `/new`), host controls (`/wake`, `/screen`, `/shutdown`), build controls, and proactive checkpoint notifications. |
 | `control/__init__.py` | Composes the `/api/v1/control/*` API from 6 focused domain sub-routers: |
-| `control/host.py` | Host status, live SSE status stream, `brain.toml` config patch, hardware/GGUF scan, `gdm3` screen on/off, safe shutdown, and Pi `sync-snapshot`. |
+| `control/host.py` | Host status, live SSE status stream, `brain.toml` config patch, hardware/GGUF scan, `gdm3` screen on/off, Free VRAM sweep, safe shutdown, Pi `sync-snapshot`, Telegram notifications, and allowlisted `/control/human/*` Body proxy. |
 | `control/routing.py` | Routing matrix inspection/updates, per-subsystem model overrides, dynamic paid catalog sync (`sync-all`), write-only `.env` secret updates, spend tracking, and manual escalation. |
-| `control/projects.py` | Project listing, external repo adoption, Action Plan generation/editing, approve/pause/resume/redirect, and host promotion. |
+| `control/projects.py` | Project listing, external repo adoption, Action Plan generation/editing, checkpoint review (`CHECKPOINT_REVIEW.md`), approve/pause/resume/redirect, and explicit host promotion. |
 | `control/kb.py` | KB CRUD, FTS5 search, local file/directory & SSRF-safe URL ingestion, selective namespace merge, and Open WebUI tool/prompt sync. |
 | `control/owui.py` | Open WebUI Chat Bridge HTTP routes used by the VS Code `Project Chat` panel and external clients. |
 | `control/swarm.py` | Live agent/swarm activity snapshot (`GET /swarm/activity`) and real-time SSE stream (`GET /swarm/events`). |
@@ -175,7 +176,7 @@ Thin boundary layer translating HTTP, SSE, and Telegram messages into calls agai
 | Path | Role |
 | :--- | :--- |
 | `orchestrator.py` | Thin backward-compatible Desktop ASGI shim re-exporting `cortex.app` so legacy scripts and tests keep working. |
-| `router.py` | Always-on Raspberry Pi edge node: local lightweight chat, Wake-on-LAN + SSH startup for Desktop, offline model cache, offline `/dashboard` Wake page, and universal `/api/v1/control/{subpath:path}` REST + SSE reverse proxy. |
+| `router.py` & `cortex/edge/` | Always-on Raspberry Pi edge node (`router.py` facade over `cortex/edge/{state,wol,triage,forwarding,routes}.py`): local lightweight chat, 24/7 paid cloud dispatch without GPU, permission-gated Desktop Wake-on-LAN (`edge.wake_desktop`), SSH startup, offline model cache, authenticated `/api/v1/relay/telegram`, allowlisted `/api/v1/control/human/*`, and universal `/api/v1/control/*` REST + SSE reverse proxy. |
 | `brain.toml` | Single non-secret configuration file (Desktop = authoritative source of truth). |
 | `.env` | **All secrets only** (gitignored, `chmod 600`), referenced in `brain.toml` strictly by env var name (`*_env`). |
 | `dashboard/` | Mobile-responsive Vite + React 19 + TypeScript + Tailwind v4 SPA served at `/dashboard`. |

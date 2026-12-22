@@ -53,10 +53,11 @@ br.ai.n/
 ├── brain.toml             # Unified non-secret configuration (Desktop = source of truth)
 ├── .env                   # ALL secrets only (gitignored, chmod 600)
 ├── orchestrator.py        # Thin Desktop ASGI entrypoint (facade over cortex/)
-├── router.py              # Always-on Raspberry Pi edge router (WoL, triage, universal /control proxy)
-├── cortex/                # Modular 7-layer backend core (strict DAG)
+├── router.py              # Thin Pi Edge Router entrypoint (facade over cortex/edge/)
+├── cortex/                # Modular 7-layer backend core (strict DAG) + Pi edge package
 │   ├── app.py             # FastAPI composition root
-│   ├── prefrontal/        # config.py, secrets.py, state.py
+│   ├── edge/              # Pi edge router: state.py, wol.py, triage.py, forwarding.py, routes.py
+│   ├── prefrontal/        # config.py, secrets.py, http_guard.py, state.py
 │   ├── brainstem/         # vram.py, host.py, status.py, scanner.py
 │   ├── synapses/          # registry.py, llamacpp.py, paid.py, catalog.py
 │   ├── thalamus/          # policy.py, escalation.py, triage.py, stream.py
