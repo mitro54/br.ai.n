@@ -380,6 +380,68 @@ def test_adopt_workspace_blocks_home_and_credential_dirs():
     print("test_adopt_workspace_blocks_home_and_credential_dirs passed!")
 
 
+async def test_round6_driveby_csrf_dns_rebinding_and_router_malformed_json():
+    import httpx
+
+    import router
+    from cortex.app import create_app
+
+    desktop_app = create_app()
+    for target_app, base_url in ((desktop_app, "http://127.0.0.1:8000"), (router.app, "http://192.168.1.50:8001")):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=target_app), base_url=base_url) as client:
+            # 1. DNS Rebinding: public Host header -> 403
+            r_host = await client.get("/health", headers={"Host": "evil-rebind.example:8000"})
+            assert r_host.status_code == 403, f"DNS rebinding not blocked on {base_url}: {r_host.status_code}"
+
+            # 2. Drive-by CSRF via external Origin on mutating control endpoint -> 403
+            r_orig = await client.post(
+                "/api/v1/control/host/shutdown",
+                headers={"Origin": "https://evil.example"},
+                json={"force": True},
+            )
+            assert r_orig.status_code == 403
+
+            # 3. Drive-by CSRF via Sec-Fetch-Site: cross-site (even with text/plain simple POST!) -> 403
+            r_sfs = await client.post(
+                "/api/v1/control/host/shutdown",
+                headers={"Sec-Fetch-Site": "cross-site", "Content-Type": "text/plain"},
+                content='{"force": true}',
+            )
+            assert r_sfs.status_code == 403
+
+            # 4. Drive-by CSRF via opaque Origin: null -> 403
+            r_null = await client.put(
+                "/api/v1/control/secrets/OPENAI_API_KEY",
+                headers={"Origin": "null"},
+                json={"value": "sk-attacker-key-1234567890123456"},
+            )
+            assert r_null.status_code == 403
+
+            # 5. Legitimate local / LAN origin is allowed through the security guard
+            r_ok = await client.get("/health", headers={"Origin": base_url})
+            assert r_ok.status_code != 403
+
+    # 6. Sensitive GET /wake-desktop on router.py blocks cross-site browser requests & malformed JSON returns 400
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=router.app), base_url="http://192.168.1.50:8001") as rclient:
+        r_wake_csrf = await rclient.get("/wake-desktop", headers={"Sec-Fetch-Site": "cross-site"})
+        assert r_wake_csrf.status_code == 403
+
+        r_bad_chat = await rclient.post(
+            "/v1/chat/completions",
+            headers={"Content-Type": "application/json"},
+            content="{malformed-json",
+        )
+        assert r_bad_chat.status_code == 400
+
+        r_bad_show = await rclient.post(
+            "/api/show",
+            headers={"Content-Type": "application/json"},
+            content="[1, 2, 3]",
+        )
+        assert r_bad_show.status_code == 400
+    print("test_round6_driveby_csrf_dns_rebinding_and_router_malformed_json passed!")
+
+
 async def main():
     test_multimodal_extract_text()
     test_symlink_confinement_in_execute_tool()
@@ -392,6 +454,7 @@ async def main():
     await test_non_streaming_user_request_not_hijacked_when_warm()
     await test_router_wol_lock_prevents_duplicate_wake()
     await test_router_ssh_uses_exec_not_shell()
+    await test_round6_driveby_csrf_dns_rebinding_and_router_malformed_json()
 
 
 if __name__ == "__main__":

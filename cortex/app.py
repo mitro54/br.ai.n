@@ -16,6 +16,10 @@ from cortex.brainstem import vram
 from cortex.nerves import chat, control, internal
 from cortex.nerves.human_adapter import human_adapter
 from cortex.prefrontal.config import REPO_ROOT, get_config
+from cortex.prefrontal.http_guard import (
+    LOCAL_LAN_CORS_ORIGIN_REGEX,
+    install_http_security_guard,
+)
 from cortex.prefrontal.state import state
 from cortex.synapses.catalog import refresh_all_provider_catalogs
 
@@ -48,12 +52,13 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     """Create and configure the modular br.ai.n FastAPI application."""
     application = FastAPI(title="Bob: AI Workspace Orchestrator (br.ai.n / cortex)", lifespan=lifespan)
+    install_http_security_guard(application)
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origin_regex=LOCAL_LAN_CORS_ORIGIN_REGEX,
         allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-Human-Bus-Token", "X-Auth-Token", "X-Forwarded-By-Router"],
     )
     application.include_router(chat.router)
     application.include_router(internal.router)

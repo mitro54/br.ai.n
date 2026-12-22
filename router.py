@@ -136,6 +136,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Bob: Router Node (Raspberry Pi)", lifespan=lifespan)
+try:
+    from cortex.prefrontal.http_guard import install_http_security_guard
+
+    install_http_security_guard(app)
+except ImportError:
+    pass
 
 _DASHBOARD_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard", "dist")
 if os.path.isdir(_DASHBOARD_DIST):
@@ -808,7 +814,12 @@ async def list_models(request: Request):
 @app.post("/api/show")
 async def show_model(request: Request):
     """Proxy model metadata from the Desktop orchestrator, with offline fallback when asleep."""
-    body = await request.json()
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "JSON body must be an object."})
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
     requested = (body.get("name") or body.get("model") or "Bob").strip()
 
     if await is_desktop_online():
@@ -1102,7 +1113,12 @@ async def route_request(request: Request):
     2. If ambiguous, run local LLM triage (Qwen 2.5 1.5B)
     3. Route to either local Ollama or desktop orchestrator
     """
-    body = await request.json()
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "JSON body must be an object."})
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
     requested_model = (body.get("model") or "Bob").strip()
     is_explicit_desktop_model = not _is_bob_auto(requested_model)
     messages = body.get("messages", [])
