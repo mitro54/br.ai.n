@@ -262,7 +262,7 @@ class KBStore:
         if not self.db_path.is_file():
             self.rebuild_index()
 
-        fts_expr = " OR ".join(f'"{t}"' for t in tokens[:12])
+        fts_expr = " OR ".join(f'"{t}"*' for t in tokens[:12])
         clauses = ["kb_fts MATCH ?"]
         params: list[Any] = [fts_expr]
         if namespace:

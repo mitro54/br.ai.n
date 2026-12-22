@@ -1,4 +1,4 @@
-import { Activity, Cpu, Monitor, MonitorOff, Power, Zap } from 'lucide-react'
+import { Activity, Cpu, Monitor, MonitorOff, Power, Trash2, Zap } from 'lucide-react'
 import { useState } from 'react'
 import { cortexApi } from '../api/client'
 import type { NodeStatusResponse } from '../types/cortex'
@@ -90,16 +90,25 @@ export function StatusBar({ status, onRefresh, onToast }: Props) {
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:pl-1">
+          <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:pl-1">
             {isOffline && (
               <button
                 disabled={busyAction}
                 onClick={() => runAction(() => cortexApi.wakeDesktop())}
-                className="col-span-3 flex min-h-[36px] items-center justify-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-cyan-500 disabled:opacity-50 sm:col-span-1 sm:min-h-0"
+                className="col-span-2 flex min-h-[36px] items-center justify-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-cyan-500 disabled:opacity-50 sm:col-span-1 sm:min-h-0"
               >
                 <Zap className="h-3.5 w-3.5 shrink-0" /> Wake PC
               </button>
             )}
+            <button
+              disabled={busyAction || isOffline}
+              onClick={() => runAction(() => cortexApi.freeVram())}
+              title="Unload active local LLM models and release ComfyUI VRAM"
+              className="flex min-h-[36px] items-center justify-center gap-1 rounded-lg border border-cyan-800/70 bg-cyan-950/40 px-2 py-1.5 text-[11px] text-cyan-200 hover:bg-cyan-900/50 disabled:opacity-40 sm:min-h-0 sm:px-2.5 sm:text-xs"
+            >
+              <Trash2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+              <span className="truncate">Free VRAM</span>
+            </button>
             <button
               disabled={busyAction || isOffline}
               onClick={() => runAction(() => cortexApi.startGui())}

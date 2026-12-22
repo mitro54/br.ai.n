@@ -46,6 +46,10 @@ export const cortexApi = {
       method: 'POST',
       body: JSON.stringify({ force }),
     }),
+  freeVram: () =>
+    apiJson<{ ok: boolean; unloaded: string[]; message: string }>('/api/v1/control/host/vram/free', {
+      method: 'POST',
+    }),
   scanHardware: () => apiJson<HardwareScanReport>('/api/v1/control/hardware/scan'),
 
   // Routing & Spend
@@ -83,6 +87,21 @@ export const cortexApi = {
   // Projects & Checkpointed Builds
   listProjects: () => apiJson<{ projects: ProjectListItem[] }>('/api/v1/control/projects'),
   getProjectState: (name: string) => apiJson<ProjectBuildState>(`/api/v1/control/projects/${encodeURIComponent(name)}/state`),
+  getProjectReview: (name: string) =>
+    apiJson<{
+      project_name: string
+      lifecycle: string
+      workspace_path: string
+      steps_completed: number
+      steps_total: number
+      files_created: string[]
+      has_readme: boolean
+      runnable_now: boolean
+      test_command: string
+      status_summary: string
+      next_phase: { phase: number; title: string; description: string } | null
+      markdown: string
+    }>(`/api/v1/control/projects/${encodeURIComponent(name)}/review`),
   generatePlan: (name: string, goal: string) =>
     apiJson<ProjectBuildState>(`/api/v1/control/projects/${encodeURIComponent(name)}/plan`, {
       method: 'POST',

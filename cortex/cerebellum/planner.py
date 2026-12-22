@@ -25,15 +25,30 @@ from cortex.thalamus.policy import resolve_route
 logger = logging.getLogger("Bob-Cerebellum-Planner")
 
 
+def _is_sandbox_only_active() -> bool:
+    try:
+        from cortex.nerves.human_adapter import human_adapter
+
+        prop = human_adapter.last_proprioception or {}
+        return bool(prop.get("sandbox_only_mode", False))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _default_plan_options(prefer_uv: bool = True) -> list[PlanOption]:
     """Standard user-selectable options attached to every Action Plan."""
+    sandbox_only = _is_sandbox_only_active()
     return [
         PlanOption(
             id="execution_env",
             label="Execution Environment",
-            description="Native Host (confined BuildRunner with checkpoints & allowlisted commands) or Docker Sandbox (cline-builder container).",
-            choices=["native_host", "docker_sandbox"],
-            selected="native_host",
+            description=(
+                "Locked to Docker Sandbox while hu.ma.n Strict Sandbox-Only Mode is active."
+                if sandbox_only
+                else "Native Host (confined BuildRunner with checkpoints & allowlisted commands) or Docker Sandbox (cline-builder container)."
+            ),
+            choices=["docker_sandbox"] if sandbox_only else ["native_host", "docker_sandbox"],
+            selected="docker_sandbox" if sandbox_only else "native_host",
         ),
         PlanOption(
             id="execution_scope",

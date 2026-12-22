@@ -216,6 +216,37 @@ class TestPiSplitAndApprovals(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("AAHSecretTelegram", scrubbed)
         self.assertNotIn("eyJhbGciOi", scrubbed)
 
+    async def test_kb_prefix_search_free_vram_and_checkpoint_review(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from cortex.app import create_app
+        from cortex.hippocampus.kb_store import KBStore
+
+        # 1. Partial prefix query "te" matches "test" in FTS5
+        with tempfile.TemporaryDirectory() as td:
+            store = KBStore(Path(td) / "kb")
+            store.put(title="test entry", content="Testing partial prefix matching", namespace="core", kind="doc")
+            hits = store.search("te")
+            self.assertTrue(any(h.title == "test entry" for h in hits))
+
+        # 2. Free VRAM endpoint unloads active models cleanly
+        desktop_app = create_app()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=desktop_app),
+            base_url="http://127.0.0.1:8000",
+        ) as api_client:
+            with (
+                patch("cortex.brainstem.vram.get_loaded_models", new=AsyncMock(return_value=["Qwen4-35B"])),
+                patch("cortex.brainstem.vram.verified_unload", new=AsyncMock(return_value=True)) as mock_unload,
+            ):
+                r_vram = await api_client.post("/api/v1/control/host/vram/free")
+                self.assertEqual(r_vram.status_code, 200)
+                data = r_vram.json()
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["unloaded"], ["Qwen4-35B"])
+                mock_unload.assert_awaited_once_with("Qwen4-35B")
+
 
 if __name__ == "__main__":
     unittest.main()

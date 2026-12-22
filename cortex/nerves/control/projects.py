@@ -56,6 +56,115 @@ async def control_project_state(name: str):
     return JSONResponse(content=st.model_dump())
 
 
+@router.get("/projects/{name}/review")
+async def control_project_review(name: str):
+    """Build (and write `CHECKPOINT_REVIEW.md`) summarizing what is built so far & how to test it."""
+    from pathlib import Path
+
+    try:
+        proj_dir = Path(projects.resolve_project_dir(name)).resolve()
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    st = load_project_state(proj_dir)
+    if st is None:
+        return JSONResponse(status_code=404, content={"error": f"No state found for project '{name}'."})
+
+    skip_dirs = {".git", ".brain", ".venv", "__pycache__", ".pytest_cache", "node_modules"}
+    files_created: list[str] = []
+    has_tests = False
+    has_pyproject = False
+    has_readme = False
+    for p in sorted(proj_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(proj_dir)
+        if any(part in skip_dirs for part in rel.parts):
+            continue
+        rel_str = rel.as_posix()
+        if rel_str == "CHECKPOINT_REVIEW.md":
+            continue
+        files_created.append(rel_str)
+        if rel.name == "pyproject.toml":
+            has_pyproject = True
+        if rel.name.lower() == "readme.md":
+            has_readme = True
+        if "test" in rel.name.lower() or "tests" in rel.parts:
+            has_tests = True
+
+    done_steps = [s for s in st.steps if s.status == "completed"]
+    pending_steps = [s for s in st.steps if s.status in ("pending", "paused", "in_progress")]
+    runnable_now = bool(files_created and (has_tests or has_pyproject))
+    if has_pyproject and has_tests:
+        test_command = f"cd {proj_dir} && uv run pytest -q"
+    elif has_pyproject:
+        test_command = f"cd {proj_dir} && uv sync && ls -la"
+    elif files_created:
+        test_command = f"cd {proj_dir} && ls -la"
+    else:
+        test_command = ""
+
+    if not done_steps:
+        status_summary = "Plan has not executed any phase yet. Approve Phase 1 to generate the initial scaffold."
+    elif runnable_now:
+        status_summary = (
+            f"Completed {len(done_steps)}/{len(st.steps)} step(s) with {len(files_created)} file(s). "
+            "You can test the current checkpoint right now using the command below."
+        )
+    else:
+        status_summary = (
+            f"Completed {len(done_steps)}/{len(st.steps)} step(s) (core scaffold stage, {len(files_created)} file(s)). "
+            "No runnable CLI/tests exist yet; resume the next phase to add entrypoints and tests."
+        )
+
+    next_step = pending_steps[0] if pending_steps else None
+    md_lines = [
+        f"# Checkpoint Review: {st.project_name}",
+        "",
+        f"- **Lifecycle:** `{st.lifecycle}` ({len(done_steps)}/{len(st.steps)} steps done)",
+        f"- **Goal:** {st.goal}",
+        f"- **Workspace:** `{proj_dir}`",
+        f"- **Runnable now:** {'Yes' if runnable_now else 'Not yet (scaffolding phase)'}",
+        "",
+        "## Summary",
+        status_summary,
+        "",
+        "## Files Created So Far",
+        *(f"- `{f}`" for f in files_created[:40]),
+        *(["- *(none yet)*"] if not files_created else []),
+        "",
+        "## How to Test This Checkpoint",
+        f"```bash\n{test_command}\n```" if test_command else "Resume Phase 1/2 first to generate runnable code.",
+    ]
+    if next_step is not None:
+        md_lines.extend(["", "## Next Up", f"- **Phase {next_step.phase}:** {next_step.title} - {next_step.description}"])
+
+    markdown = "\n".join(md_lines) + "\n"
+    if done_steps:
+        try:
+            (proj_dir / "CHECKPOINT_REVIEW.md").write_text(markdown, encoding="utf-8")
+        except OSError:
+            pass
+
+    return JSONResponse(content={
+        "project_name": st.project_name,
+        "lifecycle": st.lifecycle,
+        "workspace_path": str(proj_dir),
+        "steps_completed": len(done_steps),
+        "steps_total": len(st.steps),
+        "files_created": files_created[:60],
+        "has_readme": has_readme,
+        "runnable_now": runnable_now,
+        "test_command": test_command,
+        "status_summary": status_summary,
+        "next_phase": (
+            {"phase": next_step.phase, "title": next_step.title, "description": next_step.description}
+            if next_step is not None
+            else None
+        ),
+        "markdown": markdown,
+    })
+
+
 @router.post("/projects/{name}/plan")
 async def control_generate_plan(name: str, request: Request):
     """Generate an editable Action Plan (with user options & checkpoints) before running a build."""

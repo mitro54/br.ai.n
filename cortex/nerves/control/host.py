@@ -184,6 +184,41 @@ async def control_hardware_scan():
     return JSONResponse(content=report)
 
 
+@router.post("/host/vram/free")
+async def control_host_free_vram():
+    """Immediately unload all active local LLM models and release ComfyUI GPU cache."""
+    import contextlib
+
+    from cortex.brainstem import status as status_mod
+    from cortex.brainstem import vram
+    from cortex.prefrontal.state import state
+
+    unloaded: list[str] = []
+    async with state.gpu_lock:
+        loaded = await vram.get_loaded_models()
+        for model_name in loaded:
+            if not model_name:
+                continue
+            await vram.verified_unload(model_name)
+            unloaded.append(model_name)
+        state.active_model = None
+        if state.http_client is not None:
+            with contextlib.suppress(Exception):
+                await state.http_client.post(
+                    f"{vram.COMFYUI_URL}/free",
+                    json={"unload_models": True, "free_memory": True},
+                    timeout=3.0,
+                )
+    gpu = await status_mod.query_gpu_metrics()
+    free_gb = f"{gpu['vram_free_mb'] / 1024:.1f} GB free" if gpu else "VRAM sweep complete"
+    msg = (
+        f"Freed VRAM: unloaded {', '.join(unloaded)} ({free_gb})."
+        if unloaded
+        else f"No active models were loaded ({free_gb})."
+    )
+    return JSONResponse(content={"ok": True, "unloaded": unloaded, "gpu": gpu, "message": msg})
+
+
 @router.get("/body")
 async def control_human_body_status():
     """Return `br.ai.n`'s zero-config `hu.ma.n` Body connection state (standalone vs attached)."""

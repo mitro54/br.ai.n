@@ -4,13 +4,16 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  FileText,
   FolderGit2,
+  Lock,
   Pause,
   Play,
   Radio,
   RefreshCw,
   Rocket,
   Sparkles,
+  Terminal,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { cortexApi } from '../api/client'
@@ -36,9 +39,26 @@ const AGENT_STATUS_STYLES: Record<string, { dot: string; badge: string }> = {
   paused: { dot: 'bg-amber-400', badge: 'bg-amber-500/15 text-amber-300' },
 }
 
+interface ProjectReviewSummary {
+  project_name: string
+  lifecycle: string
+  workspace_path: string
+  steps_completed: number
+  steps_total: number
+  files_created: string[]
+  has_readme: boolean
+  runnable_now: boolean
+  test_command: string
+  status_summary: string
+  next_phase: { phase: number; title: string; description: string } | null
+  markdown: string
+}
+
 export function BuildCenter({ onToast }: Props) {
   const [projects, setProjects] = useState<ProjectListItem[]>([])
   const [selected, setSelected] = useState<ProjectBuildState | null>(null)
+  const [review, setReview] = useState<ProjectReviewSummary | null>(null)
+  const [sandboxOnly, setSandboxOnly] = useState(false)
   const [newName, setNewName] = useState('')
   const [newGoal, setNewGoal] = useState('')
   const [redirectText, setRedirectText] = useState('')
@@ -66,8 +86,12 @@ export function BuildCenter({ onToast }: Props) {
 
   const openProject = async (name: string) => {
     try {
-      const st = await cortexApi.getProjectState(name)
+      const [st, rev] = await Promise.all([
+        cortexApi.getProjectState(name),
+        cortexApi.getProjectReview(name).catch(() => null),
+      ])
       setSelected(st)
+      setReview(rev)
     } catch (e) {
       onToast(`Error: ${(e as Error).message}`)
     }
@@ -85,6 +109,10 @@ export function BuildCenter({ onToast }: Props) {
 
   useEffect(() => {
     void loadProjects()
+    void cortexApi
+      .getHumanPolicies()
+      .then((p) => setSandboxOnly(Boolean(p.sandbox_only_mode)))
+      .catch(() => {})
   }, [])
 
   // Subscribe to live SSE agent/swarm feed (only reconnect when active project filter actually changes)
@@ -353,32 +381,43 @@ export function BuildCenter({ onToast }: Props) {
                   <p className="break-words text-xs text-slate-400">{selected.goal}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {selected.lifecycle === 'awaiting_plan_approval' && (
-                    <>
-                      <button
-                        onClick={async () => {
-                          setSelected(await cortexApi.approvePlan(selected.project_name, false))
-                          void loadProjects()
-                        }}
-                        className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
-                      >
-                        <Play className="h-3.5 w-3.5" /> Run Phase 1 Checkpoint
-                      </button>
-                      <button
-                        onClick={async () => {
-                          setSelected(await cortexApi.approvePlan(selected.project_name, true))
-                          void loadProjects()
-                        }}
-                        className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-                      >
-                        Run All Phases
-                      </button>
-                    </>
-                  )}
+                  {selected.lifecycle === 'awaiting_plan_approval' && (() => {
+                    const scopeOpt = selected.options.find((o) => o.id === 'execution_scope')?.selected ?? 'phase_1_checkpoint'
+                    const wantsAll = scopeOpt === 'all_phases'
+                    return (
+                      <>
+                        <button
+                          onClick={async () => {
+                            const updated = await cortexApi.approvePlan(selected.project_name, wantsAll)
+                            setSelected(updated)
+                            setReview(await cortexApi.getProjectReview(selected.project_name).catch(() => null))
+                            void loadProjects()
+                          }}
+                          className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          {wantsAll ? 'Run All Phases' : 'Run Phase 1 Checkpoint'}
+                        </button>
+                        <button
+                          onClick={async () => {
+                            const updated = await cortexApi.approvePlan(selected.project_name, !wantsAll)
+                            setSelected(updated)
+                            setReview(await cortexApi.getProjectReview(selected.project_name).catch(() => null))
+                            void loadProjects()
+                          }}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                        >
+                          {wantsAll ? 'Run Phase 1 Only' : 'Run All Phases'}
+                        </button>
+                      </>
+                    )
+                  })()}
                   {(selected.lifecycle === 'checkpoint_paused' || selected.lifecycle === 'paused') && (
                     <button
                       onClick={async () => {
-                        setSelected(await cortexApi.resumeBuild(selected.project_name, false))
+                        const updated = await cortexApi.resumeBuild(selected.project_name, false)
+                        setSelected(updated)
+                        setReview(await cortexApi.getProjectReview(selected.project_name).catch(() => null))
                         void loadProjects()
                       }}
                       className="flex items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-500"
@@ -396,23 +435,79 @@ export function BuildCenter({ onToast }: Props) {
                     <Pause className="h-3.5 w-3.5" /> Pause
                   </button>
                   <button
+                    disabled={sandboxOnly}
+                    title={
+                      sandboxOnly
+                        ? 'Disabled while hu.ma.n Strict Sandbox-Only Mode is active (prevents exporting files outside staging).'
+                        : 'Copy the verified project from br.ai.n staging (projects/<name>) out to your standalone PC folder so you can run it independently.'
+                    }
                     onClick={async () => {
                       const res = await cortexApi.promoteProject(selected.project_name)
-                      onToast(`Promoted to ${res.exported_path}`)
+                      onToast(`Exported to ${res.exported_path}`)
                       void openProject(selected.project_name)
                     }}
-                    className="flex items-center gap-1 rounded-lg border border-violet-700/60 bg-violet-950/40 px-3 py-1.5 text-xs text-violet-300 hover:bg-violet-900/40"
+                    className="flex items-center gap-1 rounded-lg border border-violet-700/60 bg-violet-950/40 px-3 py-1.5 text-xs text-violet-300 hover:bg-violet-900/40 disabled:cursor-not-allowed disabled:opacity-45"
                   >
-                    <Rocket className="h-3.5 w-3.5" /> Promote to PC
+                    {sandboxOnly ? <Lock className="h-3.5 w-3.5" /> : <Rocket className="h-3.5 w-3.5" />}
+                    Export to Host PC
                   </button>
                 </div>
               </div>
+
+              {sandboxOnly && (
+                <div className="flex items-start gap-2 rounded-lg border border-cyan-500/30 bg-cyan-950/20 p-2.5 text-[11px] text-cyan-200/90">
+                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                  <span>
+                    <strong>Strict Sandbox-Only Mode active:</strong> New plans default to isolated Docker Sandbox execution,
+                    and &ldquo;Export to Host PC&rdquo; (copying out of <code>projects/</code> to your main PC) is locked
+                    until you turn Sandbox-Only Mode off in Permissions &amp; Body.
+                  </span>
+                </div>
+              )}
+
+              {review && (review.steps_completed > 0 || review.files_created.length > 0) && (
+                <div className="space-y-2.5 rounded-xl border border-emerald-500/30 bg-emerald-950/15 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                      <FileText className="h-4 w-4" />
+                      Checkpoint Review &amp; How to Test ({review.steps_completed}/{review.steps_total} phases done)
+                    </div>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        review.runnable_now
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {review.runnable_now ? 'Testable Now' : 'Scaffold Stage (Resume Next Phase)'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300">{review.status_summary}</p>
+                  {review.test_command && (
+                    <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-2 font-mono text-[11px] text-cyan-300">
+                      <Terminal className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <code className="min-w-0 flex-1 break-all">{review.test_command}</code>
+                    </div>
+                  )}
+                  <div className="text-[11px] text-slate-400">
+                    <span className="font-medium text-slate-300">Files created ({review.files_created.length}): </span>
+                    {review.files_created.length > 0
+                      ? review.files_created.slice(0, 10).join(', ') +
+                        (review.files_created.length > 10 ? ` (+${review.files_created.length - 10} more)` : '')
+                      : 'none yet'}{' '}
+                    <span className="text-slate-500">(saved to CHECKPOINT_REVIEW.md)</span>
+                  </div>
+                </div>
+              )}
 
               {selected.options.length > 0 && (
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   {selected.options.map((opt) => (
                     <div key={opt.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
                       <div className="text-xs font-medium text-slate-200">{opt.label}</div>
+                      {opt.description && (
+                        <p className="mt-0.5 text-[10px] leading-snug text-slate-400">{opt.description}</p>
+                      )}
                       <select
                         value={opt.selected}
                         onChange={(e) => void updateOption(opt.id, e.target.value)}
@@ -432,27 +527,30 @@ export function BuildCenter({ onToast }: Props) {
               <div>
                 <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Action Plan Steps</h3>
                 <div className="space-y-2">
-                  {selected.steps.map((s) => (
-                    <div key={s.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-                        <span className="min-w-0 break-words text-xs font-semibold text-white">
-                          Phase {s.phase}: {s.title}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] text-slate-400">
-                            {s.worker_mode} · {s.subsystem}
+                  {selected.steps.map((s) => {
+                    const cleanTitle = s.title.replace(/^Phase\s+\d+\s*:\s*/i, '')
+                    return (
+                      <div key={s.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+                          <span className="min-w-0 break-words text-xs font-semibold text-white">
+                            Phase {s.phase}: {cleanTitle}
                           </span>
-                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
-                            {s.status}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] text-slate-400">
+                              {s.worker_mode} · {s.subsystem}
+                            </span>
+                            <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                              {s.status}
+                            </span>
+                          </div>
                         </div>
+                        <p className="mt-1 break-words text-[11px] text-slate-400">{s.description}</p>
+                        {s.last_error && (
+                          <p className="mt-1 break-words font-mono text-[10px] text-rose-300">Error: {s.last_error}</p>
+                        )}
                       </div>
-                      <p className="mt-1 break-words text-[11px] text-slate-400">{s.description}</p>
-                      {s.last_error && (
-                        <p className="mt-1 break-words font-mono text-[10px] text-rose-300">Error: {s.last_error}</p>
-                      )}
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               </div>
 
