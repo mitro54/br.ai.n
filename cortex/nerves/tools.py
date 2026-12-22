@@ -214,7 +214,16 @@ async def execute_tool_async(name: str, args: dict, project_dir: str) -> str:
             payload["job"] = job_spec
         elif op in ("remove", "run_now", "logs") and args.get("job_id"):
             payload["job_id"] = str(args["job_id"]).strip()
-        return await _invoke_human_cap("heart.schedule", payload, turn_id=args.get("turn_id"))
+        out = await _invoke_human_cap("heart.schedule", payload, turn_id=args.get("turn_id"))
+        if op == "add" and '"ok": true' in out.lower():
+            job_s = payload.get("job") or {}
+            memory_store.remember(
+                f"Scheduled {job_s.get('kind', 'cron')} '{job_s.get('name', '')}' ({job_s.get('cron_expr') or job_s.get('run_at')})",
+                category="episode",
+                tags=["heart", "schedule"],
+                provenance="inferred",
+            )
+        return out
 
     if name == "human_watch_target":
         op = str(args.get("op") or "list").strip().lower()
@@ -243,7 +252,16 @@ async def execute_tool_async(name: str, args: dict, project_dir: str) -> str:
             payload["job"] = job_spec
         elif op in ("remove", "run_now", "logs") and args.get("job_id"):
             payload["job_id"] = str(args["job_id"]).strip()
-        return await _invoke_human_cap("heart.watch", payload, turn_id=args.get("turn_id"))
+        out = await _invoke_human_cap("heart.watch", payload, turn_id=args.get("turn_id"))
+        if op == "add" and '"ok": true' in out.lower():
+            job_s = payload.get("job") or {}
+            memory_store.remember(
+                f"Created {job_s.get('kind', 'web_watch')} '{job_s.get('name', '')}' watching {job_s.get('target', '')}",
+                category="episode",
+                tags=["heart", "watch"],
+                provenance="inferred",
+            )
+        return out
 
     if name == "human_reflection":
         op = str(args.get("op") or "status").strip().lower()

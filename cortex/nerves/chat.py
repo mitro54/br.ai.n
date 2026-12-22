@@ -619,8 +619,21 @@ async def proxy_ollama(request: Request):
     use_auto_paid = auto_paid_decision is not None and auto_paid_decision.target == "paid"
 
     # Inject compact `[hu.ma.n SELF-STATE]` block when attached to an active `hu.ma.n` Body (no-op standalone)
+    # and auto-recall top-3 trusted semantic memories right before the latest user message (KV-cache friendly!)
     if not is_background_task:
         messages = human_adapter.inject_proprioception(messages)
+        if messages and isinstance(messages[-1].get("content"), str):
+            from cortex.hippocampus.memory import memory_store
+
+            last_q = messages[-1]["content"].strip()
+            if len(last_q) >= 4 and not last_q.startswith("!"):
+                mem_block = memory_store.build_recall_prompt_block(last_q, limit=3, max_chars=720)
+                if mem_block and "[br.ai.n MEMORY]" not in last_q:
+                    messages = [
+                        *messages[:-1],
+                        {"role": "system", "content": mem_block},
+                        messages[-1],
+                    ]
         body["messages"] = messages
 
     if (explicit_paid_cfg and explicit_paid_cfg.get("provider") == "paid") or is_paid_bang or use_auto_paid:

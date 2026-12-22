@@ -25,6 +25,20 @@ MemoryProvenance = Literal["owner", "inferred", "untrusted_external"]
 VALID_MEMORY_CATEGORIES = frozenset({"preference", "fact", "decision", "project_note", "episode"})
 VALID_MEMORY_PROVENANCE = frozenset({"owner", "inferred", "untrusted_external"})
 MEMORY_NAMESPACE = "memory"
+DEFAULT_EPISODE_TTL_SECONDS = 30 * 86400  # 30-day automatic rolling expiry for short-term episodes
+MAX_EPISODE_COUNT = 200
+MAX_DURABLE_COUNT = 500
+
+
+def _normalized_token_set(text: str) -> set[str]:
+    return {t for t in "".join(c if c.isalnum() else " " for c in text.lower()).split() if len(t) > 2}
+
+
+def _jaccard_similarity(a: str, b: str) -> float:
+    sa, sb = _normalized_token_set(a), _normalized_token_set(b)
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
 
 
 class MemoryItem(BaseModel):
@@ -87,8 +101,9 @@ class MemoryStore:
         confidence: float = 1.0,
         ttl_seconds: int | None = None,
         memory_id: str | None = None,
+        dedup: bool = True,
     ) -> MemoryItem:
-        """Persist a secret-scrubbed personal/episodic memory with provenance and optional TTL."""
+        """Persist a secret-scrubbed personal/episodic memory with provenance, auto-TTL rotation & dedup."""
         if category not in VALID_MEMORY_CATEGORIES:
             raise ValueError(f"Invalid memory category '{category}'.")
         if provenance not in VALID_MEMORY_PROVENANCE:
@@ -100,8 +115,21 @@ class MemoryStore:
             cleaned = cleaned[:4000]
 
         now = int(time.time())
-        expires_at = (now + int(ttl_seconds)) if (ttl_seconds is not None and int(ttl_seconds) > 0) else None
-        mid = memory_id or f"mem-{secrets.token_hex(5)}"
+        effective_ttl = ttl_seconds
+        if effective_ttl is None and category == "episode":
+            effective_ttl = DEFAULT_EPISODE_TTL_SECONDS
+        expires_at = (now + int(effective_ttl)) if (effective_ttl is not None and int(effective_ttl) > 0) else None
+
+        # Contradiction/duplicate supersede on durable memories (avoid stacking near-identical facts)
+        mid = memory_id
+        if mid is None and dedup and category in ("preference", "fact", "decision"):
+            existing = self.list_all(category=category, include_untrusted=False, now=now)
+            for item in existing:
+                if _jaccard_similarity(item.content, cleaned) >= 0.72:
+                    mid = item.id
+                    break
+        mid = mid or f"mem-{secrets.token_hex(5)}"
+
         all_tags = [*(tags or []), f"mem-{category}", f"prov-{provenance}"]
         entry = self._store.put(
             title=f"[{category}] {cleaned[:72]}",
@@ -119,7 +147,59 @@ class MemoryStore:
                 "expires_at": expires_at,
             },
         )
+        self.enforce_retention_caps(now=now)
         return self._entry_to_memory(entry)
+
+    def enforce_retention_caps(
+        self,
+        *,
+        max_episodes: int = MAX_EPISODE_COUNT,
+        max_durable: int = MAX_DURABLE_COUNT,
+        now: int | None = None,
+    ) -> int:
+        """Deterministically prune expired TTL items and rotate oldest memories past rolling caps."""
+        ts = int(time.time()) if now is None else now
+        removed = self.prune_expired(now=ts)
+        episodes = self.list_all(category="episode", include_untrusted=True, now=ts)
+        if len(episodes) > max_episodes:
+            for old in episodes[max_episodes:]:
+                if self.forget(old.id):
+                    removed += 1
+        durable = [
+            m for m in self.list_all(include_untrusted=True, now=ts)
+            if m.category != "episode"
+        ]
+        if len(durable) > max_durable:
+            for old in durable[max_durable:]:
+                if self.forget(old.id):
+                    removed += 1
+        return removed
+
+    def consolidate_episodes(self, *, min_repeats: int = 2, now: int | None = None) -> list[dict[str, object]]:
+        """Identify recurring episode clusters suitable for durable memory promotion or `he.ar.t` scheduling."""
+        episodes = self.list_all(category="episode", include_untrusted=False, now=now)
+        clusters: list[list[MemoryItem]] = []
+        for ep in episodes:
+            placed = False
+            for cl in clusters:
+                if _jaccard_similarity(ep.content, cl[0].content) >= 0.45:
+                    cl.append(ep)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append([ep])
+        proposals: list[dict[str, object]] = []
+        for cl in clusters:
+            if len(cl) >= min_repeats:
+                proposals.append(
+                    {
+                        "count": len(cl),
+                        "representative": cl[0].content,
+                        "episode_ids": [m.id for m in cl],
+                        "suggestion": f"Repeated {len(cl)}x recently - consider saving as a durable preference or adding a he.ar.t schedule/watcher.",
+                    }
+                )
+        return proposals
 
     def forget(self, memory_id: str) -> bool:
         """Delete a memory record by ID."""

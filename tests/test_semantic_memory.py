@@ -100,6 +100,24 @@ class TestSemanticAndEpisodicMemory(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pruned, 1)
             self.assertFalse(mem.forget(m_tmp.id))
 
+            # 4. Episodes get automatic 30-day default TTL, durable prefs deduplicate in place, & consolidation detects repeats
+            ep1 = mem.remember("Checked electricity spot prices in Finland market", category="episode")
+            ep2 = mem.remember("Checked electricity spot prices in Finland today", category="episode")
+            self.assertIsNotNone(ep1.expires_at)
+            self.assertIsNotNone(ep2.expires_at)
+            proposals = mem.consolidate_episodes(min_repeats=2)
+            self.assertTrue(any(p["count"] >= 2 for p in proposals))
+
+            p1 = mem.remember("Always reply in concise plain English for voice", category="preference")
+            p2 = mem.remember("Always reply in concise plain English for voice chats", category="preference")
+            self.assertEqual(p1.id, p2.id)  # Deduplicated/superseded instead of stacking duplicates
+
+            # 5. Rolling retention cap rotates oldest episodes deterministically
+            for i in range(6):
+                mem.remember(f"Daily log item number {i} unique_tok_{i}", category="episode")
+            mem.enforce_retention_caps(max_episodes=4)
+            self.assertLessEqual(len(mem.list_all(category="episode")), 4)
+
     async def test_memory_control_api_endpoints(self) -> None:
         os.environ["BRAIN_EMBED_BACKEND"] = "hash"
         desktop_app = create_app()
