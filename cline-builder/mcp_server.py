@@ -198,17 +198,23 @@ TOOLS = [
 ]
 
 
+SUPPORTED_MCP_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+DEFAULT_MCP_VERSION = "2025-11-25"
+
+
 def handle_request(req: dict) -> dict | None:
     """Handle incoming JSON-RPC 2.0 MCP request."""
     method = req.get("method")
     req_id = req.get("id")
 
     if method == "initialize":
+        req_ver = str((req.get("params") or {}).get("protocolVersion") or "").strip()
+        negotiated = req_ver if req_ver in SUPPORTED_MCP_VERSIONS else DEFAULT_MCP_VERSION
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": negotiated,
                 "capabilities": {
                     "tools": {}
                 },

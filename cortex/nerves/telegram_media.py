@@ -32,8 +32,8 @@ ALLOWED_DOC_EXTS = frozenset({
 
 _VISION_MODEL_HINTS = (
     "vision", "gpt-4o", "gpt-4.1", "gpt-5", "claude-3", "claude-4",
-    "claude-sonnet", "claude-opus", "gemini", "pixtral", "llava", "qwen2-vl",
-    "qwen2.5-vl", "qwen3-vl", "-vl",
+    "claude-sonnet", "claude-opus", "claude-haiku", "gemini", "gemma-4", "gemma4",
+    "pixtral", "llava", "qwen2-vl", "qwen2.5-vl", "qwen3-vl", "qwen3.5", "qwen4", "-vl",
 )
 
 
