@@ -548,6 +548,20 @@ async def test_round8_edge_traversal_oversize_facade_and_malformed_json():
         for ep in ("/api/v1/control/body/invoke", "/api/v1/control/notify/telegram"):
             r_bad = await dclient.post(ep, content=b"{broken", headers={"Content-Type": "application/json"})
             assert r_bad.status_code == 400, f"{ep} returned {r_bad.status_code} on malformed JSON"
+
+    # 4. Native build executor MUST block destructive inline python/node deletion & git reset --hard
+    from cortex.cerebellum.executor import run_safe_project_command
+
+    with tempfile.TemporaryDirectory() as td:
+        for bad_cmd in (
+            "rm -rf /",
+            "python3 -c \"import shutil; shutil.rmtree('/etc')\"",
+            "python3 -c \"import os; os.remove('/home/mv/.env')\"",
+            "node -e \"require('fs').rmSync('/', {recursive: true, force: true})\"",
+            "git reset --hard HEAD~1",
+        ):
+            res = await run_safe_project_command(td, bad_cmd)
+            assert res["ok"] is False, f"Build executor failed to block: {bad_cmd}"
     print("test_round8_edge_traversal_oversize_facade_and_malformed_json passed!")
 
 

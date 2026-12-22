@@ -71,9 +71,14 @@ ALLOWED_EXECUTABLES = frozenset({
 
 # Disallowed destructive git/system subcommands or flags
 BLOCKED_SUBCOMMANDS = {
-    "git": frozenset({"push", "remote", "config", "credential", "clean"}),
+    "git": frozenset({"push", "remote", "config", "credential", "clean", "reset"}),
 }
 _BLOCKED_GIT_FLAGS = frozenset({"-c", "--config", "--exec-path", "--upload-pack", "--git-dir", "--work-tree"})
+_DANGEROUS_INLINE_CODE_RE = re.compile(
+    r"(?:shutil\.rmtree|os\.remove|os\.unlink|os\.rmdir|\.unlink\s*\(|fs\.rmSync|fs\.unlinkSync|fs\.rmdirSync|"
+    r"subprocess\.(?:run|Popen|call)|os\.system|/etc/|/boot/|/usr/|~|\.\./)",
+    re.IGNORECASE,
+)
 _SENSITIVE_SUBPROCESS_ENV_RE = re.compile(
     r"(API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|^AWS_|^TELEGRAM_|^WAKER_|^HUMAN_BUS_|^OPENWEBUI_API)",
     re.IGNORECASE,
@@ -166,6 +171,17 @@ async def run_safe_project_command(
                 "returncode": 1,
                 "output": f"Executable '{exe}' is not in the build command allowlist ({', '.join(sorted(ALLOWED_EXECUTABLES))}).",
             }
+        # Block destructive inline eval scripts (e.g. `python3 -c "shutil.rmtree('/home/...')"`, `node -e "fs.rmSync('/')"`)
+        if exe in ("python", "python3", "node", "uv", "npx"):
+            for idx, arg in enumerate(argv[1:], start=1):
+                if arg in ("-c", "-e", "--eval") and idx + 1 < len(argv):
+                    inline_src = argv[idx + 1]
+                    if _DANGEROUS_INLINE_CODE_RE.search(inline_src):
+                        return {
+                            "ok": False,
+                            "returncode": 1,
+                            "output": f"Blocked destructive/escaping inline code in '{exe} {arg}' during automated build.",
+                        }
         blocked_subs = BLOCKED_SUBCOMMANDS.get(exe)
         if exe == "git":
             for arg in argv[1:]:
