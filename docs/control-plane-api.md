@@ -54,6 +54,10 @@ All interfaces (Dashboard, Telegram, VS Code, and Pi Router) communicate through
 - `POST /api/v1/control/kb/ingest/file` & `POST /api/v1/control/kb/ingest/directory` - Local file or folder ingestion (blocks `.env` & secrets)
 - `POST /api/v1/control/kb/merge` - Selective namespace merge (`kinds`, `tags`, `entry_ids`, `conflict_policy`, `dry_run`)
 - `POST /api/v1/control/kb/openwebui/import` & `GET /api/v1/control/kb/openwebui/export` - Open WebUI tools/prompts bridge
+- `POST /api/v1/control/kb/reindex` - Rebuild SQLite FTS5 + CPU vector semantic index
+- `GET /api/v1/control/memory` - List or hybrid semantic recall over episodic & personal memories (`?q=&category=`)
+- `POST /api/v1/control/memory` - Persist a secret-scrubbed personal/episodic memory with provenance and optional TTL
+- `DELETE /api/v1/control/memory/{memory_id}` - Forget one stored memory by ID
 
 ## Open WebUI Chat Bridge (`control/owui.py`)
 - `GET /api/v1/control/owui/status` - Bridge configuration status (`configured`, `openwebui_url`)

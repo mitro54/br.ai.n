@@ -18,8 +18,8 @@
 | `cortex/synapses/` | Local & paid model adapters, dynamic `models.dev`/API catalog & pricing | `registry.py`, `llamacpp.py`, `paid.py`, `catalog.py` |
 | `cortex/thalamus/` | Routing policy matrix, triage, auto-escalation, SSE/NDJSON stream relay | `policy.py`, `escalation.py`, `triage.py`, `stream.py` |
 | `cortex/cerebellum/` | Action Plans, checkpoints, LLM step executor, pluggable tool registry, swarms, live telemetry | `state.py`, `projects.py`, `planner.py`, `runner.py`, `executor.py`, `tools_registry.py`, `swarm.py`, `telemetry.py`, `templates.py`, `pipeline.py` |
-| `cortex/hippocampus/` | Unified `kb/` + SQLite FTS5, SSRF-safe ingestion, Open WebUI KB & chat bridges, merge | `kb_store.py`, `kb_ingest.py`, `kb_merge.py`, `openwebui_sync.py`, `openwebui_chats.py`, `workspace.py` |
-| `cortex/nerves/` | HTTP routers (`chat`, `control/*`, `internal`), tools, doctor, Pi Telegram bot | `chat.py`, `control/{host,routing,projects,kb,owui,swarm}.py`, `internal.py`, `tools.py`, `doctor.py`, `telegram_bot.py` |
+| `cortex/hippocampus/` | Unified `kb/` + SQLite FTS5 & CPU ONNX/hash semantic vectors, episodic memory, SSRF-safe ingestion, Open WebUI KB & chat bridges, merge | `kb_store.py`, `embeddings.py`, `memory.py`, `kb_ingest.py`, `kb_merge.py`, `openwebui_sync.py`, `openwebui_chats.py`, `workspace.py` |
+| `cortex/nerves/` | HTTP routers (`chat`, `control/*`, `internal`), tools + seamless approval resume, doctor, multimodal Pi Telegram bot | `chat.py`, `control/{host,routing,projects,kb,owui,swarm}.py`, `internal.py`, `tools.py`, `doctor.py`, `telegram_bot.py`, `telegram_media.py` |
 | `dashboard/` | Modern 2026 Vite + React 19 + TS + Tailwind v4 SPA (served at `/dashboard`) | `npm run build` -> `dashboard/dist/` |
 | `vscode-extension/` | VS Code sidebar visualizing `.brain/state.json` audits & controlling automations | `npm run compile` -> `vscode-extension/out/` |
 | `installer/install.sh` | Cross-machine one-shot installer (`standalone`, `worker`, `pi`, `dev`) | `./installer/install.sh --help` |

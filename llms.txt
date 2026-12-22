@@ -45,6 +45,9 @@
 - `POST /api/v1/control/kb/merge`
 - `GET /api/v1/control/kb/openwebui/export`
 - `POST /api/v1/control/kb/openwebui/import`
+- `POST /api/v1/control/kb/reindex`
+- `GET, POST /api/v1/control/memory`
+- `DELETE /api/v1/control/memory/{memory_id}`
 - `POST /api/v1/control/notify/telegram`
 - `POST /api/v1/control/owui/chat`
 - `GET /api/v1/control/owui/chats`
