@@ -228,7 +228,14 @@ async def control_human_body_status():
 @router.post("/body/invoke")
 async def control_human_body_invoke(request: Request):
     """Invoke an attached `hu.ma.n` organ capability live via the Body RPC Push Bus."""
-    body = await request.json()
+    from cortex.prefrontal.secrets import redact_secrets_in_text
+
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "Expected JSON object."})
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
     capability = str(body.get("capability", "")).strip()
     if not capability:
         return JSONResponse(status_code=400, content={"error": "Missing 'capability'."})
@@ -241,9 +248,9 @@ async def control_human_body_invoke(request: Request):
         )
         return JSONResponse(content=res)
     except PermissionError as exc:
-        return JSONResponse(status_code=403, content={"error": str(exc)})
+        return JSONResponse(status_code=403, content={"error": redact_secrets_in_text(str(exc))})
     except RuntimeError as exc:
-        return JSONResponse(status_code=503, content={"error": str(exc)})
+        return JSONResponse(status_code=503, content={"error": redact_secrets_in_text(str(exc))})
 
 
 @router.post("/notify/telegram")
@@ -259,10 +266,15 @@ async def control_notify_telegram(request: Request):
 
     from cortex.nerves.human_adapter import MAX_TELEGRAM_AUDIO_B64_CHARS
     from cortex.nerves.telegram_bot import send_telegram_notification
-    from cortex.prefrontal.secrets import resolve_secret
+    from cortex.prefrontal.secrets import redact_secrets_in_text, resolve_secret
     from cortex.prefrontal.state import state
 
-    body = await request.json()
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "Expected JSON object."})
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid JSON body."})
     text = str(body.get("text", "")).strip()
     speak = bool(body.get("speak", False))
     audio_b64 = str(body.get("audio_b64", "")).strip()
@@ -307,7 +319,7 @@ async def control_notify_telegram(request: Request):
                 )
                 return JSONResponse(status_code=resp.status_code, content=resp.json())
         except Exception as exc:  # noqa: BLE001
-            return JSONResponse(status_code=503, content={"ok": False, "error": f"Pi Telegram relay failed: {exc}"})
+            return JSONResponse(status_code=503, content={"ok": False, "error": redact_secrets_in_text(f"Pi Telegram relay failed: {exc}")})
 
     res = await send_telegram_notification(
         text=text,
@@ -358,4 +370,6 @@ async def control_human_proxy(subpath: str, request: Request):
                 return JSONResponse(status_code=resp.status_code, content=resp.json())
             return JSONResponse(status_code=resp.status_code, content={"text": resp.text})
     except Exception as exc:  # noqa: BLE001
-        return JSONResponse(status_code=503, content={"error": f"hu.ma.n Body unreachable: {exc}"})
+        from cortex.prefrontal.secrets import redact_secrets_in_text
+
+        return JSONResponse(status_code=503, content={"error": redact_secrets_in_text(f"hu.ma.n Body unreachable: {exc}")})

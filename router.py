@@ -108,12 +108,20 @@ _FORWARDED_ATTRS: dict[str, tuple[types.ModuleType, str]] = {
     "route_request": (_edge_routes, "route_request"),
 }
 
+for _name in _LIVE_STATE_ATTRS:
+    globals()[_name] = getattr(_state, _name)
+
 for _name, (_mod, _attr) in _FORWARDED_ATTRS.items():
     globals()[_name] = getattr(_mod, _attr)
 
 
 class _RouterFacade(types.ModuleType):
     """Transparent facade keeping legacy `router.<attr>` reads & writes synced with `cortex.edge`."""
+
+    def __getattribute__(self, name: str):
+        if name in _LIVE_STATE_ATTRS:
+            return getattr(_state, name)
+        return super().__getattribute__(name)
 
     def __getattr__(self, name: str):
         if name in _LIVE_STATE_ATTRS:
@@ -126,6 +134,7 @@ class _RouterFacade(types.ModuleType):
     def __setattr__(self, name: str, value) -> None:
         if name in _LIVE_STATE_ATTRS:
             setattr(_state, name, value)
+            super().__setattr__(name, value)
             return
         if name in _FORWARDED_ATTRS:
             mod, attr = _FORWARDED_ATTRS[name]

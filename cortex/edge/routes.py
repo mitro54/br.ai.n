@@ -10,6 +10,7 @@ import json
 import os
 import time
 from contextlib import asynccontextmanager
+from urllib.parse import unquote
 
 import httpx
 from fastapi import FastAPI, Request
@@ -21,6 +22,22 @@ from cortex.edge import state as edge_state
 
 logger = edge_state.logger
 _SSE_CONTROL_SUBPATHS = frozenset({"events", "swarm/events"})
+_MAX_CONTROL_PROXY_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling prevents Pi OOM DoS
+
+
+def _is_safe_relative_subpath(subpath: str, *, allow_empty: bool = False) -> bool:
+    """Reject URL-encoded path traversal (`%2e%2e`), backslashes, null/control bytes, and query/fragment smuggling."""
+    raw = subpath or ""
+    if not raw.strip():
+        return allow_empty
+    decoded = unquote(unquote(raw))
+    if any(ch in decoded for ch in ("\x00", "\\", "\r", "\n", "?", "#")) or "//" in decoded:
+        return False
+    clean = decoded.strip("/")
+    if not clean:
+        return allow_empty
+    parts = clean.split("/")
+    return not any(p in (".", "..") for p in parts)
 
 
 def _is_allowed_human_subpath(subpath: str) -> bool:
@@ -58,7 +75,7 @@ async def lifespan(_app: FastAPI):
 
 async def dashboard_desktop_fallback(subpath: str = ""):
     """If dashboard/dist is not built on the Pi, proxy /dashboard transparently from Desktop."""
-    if ".." in subpath.split("/"):
+    if not _is_safe_relative_subpath(subpath, allow_empty=True):
         return JSONResponse(status_code=400, content={"error": "Invalid path."})
     if edge_state.http_client is None:
         return JSONResponse(status_code=503, content={"error": "Router not ready."})
@@ -307,9 +324,11 @@ async def control_human_proxy(subpath: str, request: Request):
 
 async def control_universal_proxy(subpath: str, request: Request):
     """Universal transparent proxy for all `/api/v1/control/*` REST & SSE endpoints to Desktop."""
-    clean_sub = subpath.strip("/")
-    if not clean_sub or ".." in clean_sub.split("/"):
+    from cortex.prefrontal.secrets import redact_secrets_in_text
+
+    if not _is_safe_relative_subpath(subpath, allow_empty=False):
         return JSONResponse(status_code=400, content={"error": "Invalid control subpath."})
+    clean_sub = subpath.strip("/")
     if edge_state.http_client is None:
         return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
 
@@ -338,9 +357,11 @@ async def control_universal_proxy(subpath: str, request: Request):
     if request.method in ("POST", "PUT", "PATCH"):
         try:
             raw_bytes = await request.body()
+            if len(raw_bytes) > _MAX_CONTROL_PROXY_BODY_BYTES:
+                return JSONResponse(status_code=413, content={"error": "Control proxy request body exceeds 2 MiB limit."})
             body = json.loads(raw_bytes) if raw_bytes else {}
         except (ValueError, UnicodeDecodeError):
-            body = {}
+            return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
 
     timeout = 300.0 if (clean_sub.startswith(("owui/", "projects/")) or clean_sub == "escalate") else 30.0
     try:
@@ -357,7 +378,7 @@ async def control_universal_proxy(subpath: str, request: Request):
             cached = edge_state._load_cached_sync_snapshot()
             if cached.get("config"):
                 return JSONResponse(content=cached["config"])
-        return JSONResponse(status_code=503, content={"error": f"Desktop unreachable: {e}"})
+        return JSONResponse(status_code=503, content={"error": redact_secrets_in_text(f"Desktop unreachable: {e}")})
 
 
 async def wake_desktop_endpoint():

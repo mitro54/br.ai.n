@@ -496,6 +496,61 @@ def test_round7_kb_blocks_tailscale_cgnat_ssrf_and_scrubs_embedded_secrets():
     print("test_round7_kb_blocks_tailscale_cgnat_ssrf_and_scrubs_embedded_secrets passed!")
 
 
+async def test_round8_edge_traversal_oversize_facade_and_malformed_json():
+    """Round 8 red-team: URL-encoded proxy traversal, 2 MiB DoS cap, facade patch.object, malformed JSON."""
+    import httpx
+
+    from cortex.app import create_app
+
+    # 1. Router _RouterFacade MUST support patch.object on live runtime state attributes cleanly
+    orig_client = router.http_client
+    sentinel = object()
+    with patch.object(router, "http_client", sentinel):
+        assert router.http_client is sentinel
+    assert router.http_client is orig_client
+
+    # 2. Router universal control proxy & dashboard fallback block URL-encoded traversal & oversize bodies
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=router.app),
+        base_url="http://192.168.1.50:8001",
+    ) as rclient:
+        for bad_path in (
+            "/api/v1/control/%2e%2e/health",
+            "/api/v1/control/%252e%252e/health",
+            "/api/v1/control/config\\..\\secrets",
+            "/api/v1/control/config%00x",
+        ):
+            r_bad = await rclient.get(bad_path)
+            assert r_bad.status_code == 400, f"Expected 400 on {bad_path}, got {r_bad.status_code}"
+
+        # Malformed JSON on control_universal_proxy returns 400, oversized >2 MiB returns 413
+        with patch.object(router, "http_client", MagicMock()):
+            r_mal = await rclient.post(
+                "/api/v1/control/routing",
+                content=b"{bad-json",
+                headers={"Content-Type": "application/json"},
+            )
+            assert r_mal.status_code == 400
+
+            r_big = await rclient.post(
+                "/api/v1/control/routing",
+                content=b'{"x":"' + (b"a" * (2 * 1024 * 1024 + 64)) + b'"}',
+                headers={"Content-Type": "application/json"},
+            )
+            assert r_big.status_code == 413
+
+    # 3. Desktop control endpoints return clean 400 (never 500) on malformed JSON
+    desktop_app = create_app()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=desktop_app),
+        base_url="http://127.0.0.1:8000",
+    ) as dclient:
+        for ep in ("/api/v1/control/body/invoke", "/api/v1/control/notify/telegram"):
+            r_bad = await dclient.post(ep, content=b"{broken", headers={"Content-Type": "application/json"})
+            assert r_bad.status_code == 400, f"{ep} returned {r_bad.status_code} on malformed JSON"
+    print("test_round8_edge_traversal_oversize_facade_and_malformed_json passed!")
+
+
 async def main():
     test_multimodal_extract_text()
     test_symlink_confinement_in_execute_tool()
@@ -510,6 +565,7 @@ async def main():
     await test_router_wol_lock_prevents_duplicate_wake()
     await test_router_ssh_uses_exec_not_shell()
     await test_round6_driveby_csrf_dns_rebinding_and_router_malformed_json()
+    await test_round8_edge_traversal_oversize_facade_and_malformed_json()
 
 
 if __name__ == "__main__":

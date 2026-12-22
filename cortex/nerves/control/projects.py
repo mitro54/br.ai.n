@@ -187,6 +187,11 @@ async def control_modify_plan(name: str, request: Request):
     """Modify Action Plan options, steps, checkpoint phase limit, or steering notes."""
     try:
         body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "Expected JSON object."})
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+    try:
         st = planner.modify_action_plan(
             name,
             options=body.get("options"),
@@ -262,6 +267,11 @@ async def control_redirect_build(name: str, request: Request):
     """Steer or redirect a project's build direction at any moment."""
     try:
         body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "Expected JSON object."})
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+    try:
         instruction = str(body.get("instruction") or "").strip()
         st = runner.redirect_build(
             name,

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from cortex.edge import state as edge_state
 from cortex.edge import triage, wol
+from cortex.prefrontal.secrets import redact_secrets_in_text
 
 logger = edge_state.logger
 
@@ -22,8 +23,8 @@ async def _proxy_stream_local(url: str, body: dict, is_native: bool):
                 error_body = ""
                 async for chunk in resp.aiter_bytes():
                     error_body += chunk.decode("utf-8", errors="ignore")
-                logger.error("Local inference error (%s): %s", resp.status_code, error_body[:300])
-                yield triage._error_chunk(error_body[:200], is_native)
+                logger.error("Local inference error (%s): %s", resp.status_code, redact_secrets_in_text(error_body[:300]))
+                yield triage._error_chunk(redact_secrets_in_text(error_body[:200]), is_native)
                 return
 
             async for line in resp.aiter_lines():
@@ -52,8 +53,9 @@ async def _proxy_stream_local(url: str, body: dict, is_native: bool):
                     except json.JSONDecodeError:
                         yield f"{line}\n\n".encode()
     except Exception as e:  # noqa: BLE001
-        logger.error("Local stream error: %s", e)
-        yield triage._error_chunk(str(e), is_native)
+        safe_err = redact_secrets_in_text(str(e))
+        logger.error("Local stream error: %s", safe_err)
+        yield triage._error_chunk(safe_err, is_native)
 
 
 async def _proxy_stream_desktop(url: str, body: dict, is_native: bool, headers: dict):
@@ -64,8 +66,9 @@ async def _proxy_stream_desktop(url: str, body: dict, is_native: bool, headers: 
                 error_body = ""
                 async for chunk in resp.aiter_bytes():
                     error_body += chunk.decode("utf-8", errors="ignore")
-                logger.error("Desktop inference error (%s): %s", resp.status_code, error_body[:300])
-                yield triage._error_chunk(f"Desktop error: {error_body[:200]}", is_native)
+                safe_body = redact_secrets_in_text(error_body[:300])
+                logger.error("Desktop inference error (%s): %s", resp.status_code, safe_body)
+                yield triage._error_chunk(f"Desktop error: {safe_body[:200]}", is_native)
                 return
 
             async for chunk in resp.aiter_bytes():
@@ -74,8 +77,9 @@ async def _proxy_stream_desktop(url: str, body: dict, is_native: bool, headers: 
         logger.error("Desktop connection refused - orchestrator may not be running.")
         yield triage._error_chunk("Desktop orchestrator is not responding. It may still be starting up.", is_native)
     except Exception as e:  # noqa: BLE001
-        logger.error("Desktop stream error: %s", e)
-        yield triage._error_chunk(f"Desktop unreachable: {e}", is_native)
+        safe_err = redact_secrets_in_text(str(e))
+        logger.error("Desktop stream error: %s", safe_err)
+        yield triage._error_chunk(f"Desktop unreachable: {safe_err}", is_native)
 
 
 async def _handle_locally(
@@ -107,8 +111,9 @@ async def _handle_locally(
                 data["id"] = "chatcmpl-Bob"
             return JSONResponse(content=data)
         except Exception as e:  # noqa: BLE001
-            logger.error("Local inference failed: %s", e)
-            return JSONResponse(status_code=500, content={"error": str(e)})
+            safe_err = redact_secrets_in_text(str(e))
+            logger.error("Local inference failed: %s", safe_err)
+            return JSONResponse(status_code=500, content={"error": safe_err})
 
     return StreamingResponse(
         _proxy_stream_local(target_url, body, is_native),
@@ -293,8 +298,9 @@ async def _forward_to_desktop(body: dict, path: str, is_native: bool, is_streami
         except httpx.ConnectError:
             return JSONResponse(status_code=502, content={"error": "Desktop orchestrator is not responding."})
         except Exception as e:  # noqa: BLE001
-            logger.error("Desktop forward failed: %s", e)
-            return JSONResponse(status_code=502, content={"error": f"Desktop unreachable: {e}"})
+            safe_err = redact_secrets_in_text(str(e))
+            logger.error("Desktop forward failed: %s", safe_err)
+            return JSONResponse(status_code=502, content={"error": f"Desktop unreachable: {safe_err}"})
 
     return StreamingResponse(
         _proxy_stream_desktop(target_url, body, is_native, headers),
