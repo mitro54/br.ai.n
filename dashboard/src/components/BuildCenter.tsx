@@ -59,6 +59,8 @@ export function BuildCenter({ onToast }: Props) {
   const [selected, setSelected] = useState<ProjectBuildState | null>(null)
   const [review, setReview] = useState<ProjectReviewSummary | null>(null)
   const [sandboxOnly, setSandboxOnly] = useState(false)
+  const [exportModalOpen, setExportModalOpen] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [newName, setNewName] = useState('')
   const [newGoal, setNewGoal] = useState('')
   const [redirectText, setRedirectText] = useState('')
@@ -435,20 +437,11 @@ export function BuildCenter({ onToast }: Props) {
                     <Pause className="h-3.5 w-3.5" /> Pause
                   </button>
                   <button
-                    disabled={sandboxOnly}
-                    title={
-                      sandboxOnly
-                        ? 'Disabled while hu.ma.n Strict Sandbox-Only Mode is active (prevents exporting files outside staging).'
-                        : 'Copy the verified project from br.ai.n staging (projects/<name>) out to your standalone PC folder so you can run it independently.'
-                    }
-                    onClick={async () => {
-                      const res = await cortexApi.promoteProject(selected.project_name)
-                      onToast(`Exported to ${res.exported_path}`)
-                      void openProject(selected.project_name)
-                    }}
-                    className="flex items-center gap-1 rounded-lg border border-violet-700/60 bg-violet-950/40 px-3 py-1.5 text-xs text-violet-300 hover:bg-violet-900/40 disabled:cursor-not-allowed disabled:opacity-45"
+                    title="Review & copy the built project out of br.ai.n staging (projects/<name>) to your standalone PC folder."
+                    onClick={() => setExportModalOpen(true)}
+                    className="flex items-center gap-1 rounded-lg border border-violet-700/60 bg-violet-950/40 px-3 py-1.5 text-xs text-violet-300 hover:bg-violet-900/40"
                   >
-                    {sandboxOnly ? <Lock className="h-3.5 w-3.5" /> : <Rocket className="h-3.5 w-3.5" />}
+                    <Rocket className="h-3.5 w-3.5" />
                     Export to Host PC
                   </button>
                 </div>
@@ -458,9 +451,9 @@ export function BuildCenter({ onToast }: Props) {
                 <div className="flex items-start gap-2 rounded-lg border border-cyan-500/30 bg-cyan-950/20 p-2.5 text-[11px] text-cyan-200/90">
                   <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
                   <span>
-                    <strong>Strict Sandbox-Only Mode active:</strong> New plans default to isolated Docker Sandbox execution,
-                    and &ldquo;Export to Host PC&rdquo; (copying out of <code>projects/</code> to your main PC) is locked
-                    until you turn Sandbox-Only Mode off in Permissions &amp; Body.
+                    <strong>Strict Sandbox-Only Mode active:</strong> New build plans run strictly inside the isolated
+                    Docker Sandbox. If you want to take a finished project out of staging onto your PC, click{' '}
+                    <strong>Export to Host PC</strong> (asks explicit confirmation first and never executes code automatically).
                   </span>
                 </div>
               )}
@@ -600,6 +593,81 @@ export function BuildCenter({ onToast }: Props) {
           )}
         </section>
       </div>
+
+      {/* Explicit Export Confirmation Modal */}
+      {exportModalOpen && selected && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-lg space-y-4 rounded-xl border border-violet-500/40 bg-slate-900 p-5 shadow-2xl">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Rocket className="h-4 w-4 text-violet-400" />
+              Export &ldquo;{selected.project_name}&rdquo; Out of Sandbox Staging?
+            </div>
+
+            <div className="space-y-2.5 text-xs leading-relaxed text-slate-300">
+              <p>
+                <strong>What WILL happen:</strong>
+              </p>
+              <ul className="list-disc space-y-1 pl-5 text-slate-300">
+                <li>
+                  Copies the project files from <code className="text-cyan-300">{selected.project_dir}</code> to your
+                  standalone host export directory (excluding internal <code>.brain/</code> build metadata).
+                </li>
+                <li>Leaves the staged copy inside <code>br.ai.n/projects/</code> intact so you can keep iterating.</li>
+              </ul>
+
+              <p className="pt-1">
+                <strong>What will NOT happen:</strong>
+              </p>
+              <ul className="list-disc space-y-1 pl-5 text-slate-400">
+                <li>No generated code is executed automatically on your host PC.</li>
+                <li>No system packages are installed, and no <code>.env</code> secrets are copied or modified.</li>
+                <li>Your <code>sandbox_only_mode</code> setting stays unchanged.</li>
+              </ul>
+
+              {sandboxOnly && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-950/30 p-2.5 text-[11px] text-amber-200">
+                  <strong>Sandbox-Only Reminder:</strong> You are exporting files generated inside isolation onto your
+                  main PC. Review the exported files (and <code>CHECKPOINT_REVIEW.md</code>) before running them on the host.
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                disabled={exporting}
+                onClick={() => setExportModalOpen(false)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={exporting}
+                onClick={async () => {
+                  setExporting(true)
+                  try {
+                    const res = await cortexApi.promoteProject(selected.project_name)
+                    onToast(`Exported to ${res.exported_path}`)
+                    setExportModalOpen(false)
+                    void openProject(selected.project_name)
+                  } catch (e) {
+                    onToast(`Export failed: ${(e as Error).message}`)
+                  } finally {
+                    setExporting(false)
+                  }
+                }}
+                className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+              >
+                <Rocket className="h-3.5 w-3.5" />
+                {exporting ? 'Exporting...' : 'Confirm & Export Project'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
