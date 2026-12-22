@@ -81,7 +81,7 @@ async def test_human_adapter_reports_paid_budget_and_exhaustion() -> None:
 async def test_tools_human_invoke_and_workspace_confinement() -> None:
     defs = get_human_tool_definitions()
     names = {d["function"]["name"] for d in defs}
-    assert names == {"human_body_status", "human_invoke_organ"}
+    assert {"human_body_status", "human_invoke_organ", "memory_remember", "memory_recall", "memory_forget"} <= names
 
     # 1. human_body_status returns valid JSON snapshot
     st_raw = await execute_tool_async("human_body_status", {}, "")

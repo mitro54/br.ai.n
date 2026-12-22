@@ -13,6 +13,11 @@ dependencies = [
     "uvicorn>=0.58.0",
 ]
 
+[project.optional-dependencies]
+semantic = [
+    "fastembed>=0.6.0",
+]
+
 [dependency-groups]
 dev = [
     "ruff>=0.17.8",

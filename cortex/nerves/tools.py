@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 import mover
 from cortex.cerebellum.pipeline import latest_builder_container
+from cortex.hippocampus.memory import memory_store
 from cortex.hippocampus.workspace import resolve_confined_path
 from cortex.nerves.human_adapter import human_adapter
 from cortex.prefrontal.state import state
@@ -48,6 +49,51 @@ def get_human_tool_definitions() -> list[dict]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "memory_remember",
+                "description": "Save a persistent personal preference, fact, decision, or episode (secrets are automatically scrubbed).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "content": {"type": "string"},
+                        "category": {"type": "string", "enum": ["preference", "fact", "decision", "project_note", "episode"]},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                        "ttl_seconds": {"type": "integer"},
+                    },
+                    "required": ["content"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "memory_recall",
+                "description": "Semantically search persistent personal/episodic memory and past preferences.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "category": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "memory_forget",
+                "description": "Delete a stored memory by its memory ID.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"memory_id": {"type": "string"}},
+                    "required": ["memory_id"],
+                },
+            },
+        },
     ]
 
 
@@ -72,6 +118,34 @@ async def execute_tool_async(name: str, args: dict, project_dir: str) -> str:
             return f"Blocked by hu.ma.n Immune Gate (403): {exc}"
         except Exception as exc:  # noqa: BLE001
             return f"Error invoking hu.ma.n capability '{capability}': {exc}"
+
+    if name == "memory_remember":
+        try:
+            item = memory_store.remember(
+                str(args.get("content", "")),
+                category=str(args.get("category") or "fact"),  # type: ignore[arg-type]
+                tags=list(args.get("tags") or []),
+                provenance="inferred",
+                ttl_seconds=args.get("ttl_seconds"),
+            )
+            return json.dumps({"ok": True, "memory": item.model_dump()}, ensure_ascii=False)
+        except ValueError as exc:
+            return f"Error: {exc}"
+
+    if name == "memory_recall":
+        items = memory_store.recall(
+            str(args.get("query", "")),
+            category=args.get("category"),
+            limit=int(args.get("limit", 6)),
+            include_untrusted=False,
+        )
+        return json.dumps({"count": len(items), "memories": [m.model_dump() for m in items]}, ensure_ascii=False)
+
+    if name == "memory_forget":
+        mid = str(args.get("memory_id", "")).strip()
+        if not mid:
+            return "Error: memory_forget requires 'memory_id'."
+        return json.dumps({"ok": memory_store.forget(mid), "memory_id": mid})
 
     return execute_tool(name, args, project_dir)
 

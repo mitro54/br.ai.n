@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from cortex.hippocampus import kb_ingest, kb_merge, openwebui_sync
 from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
+from cortex.hippocampus.memory import VALID_MEMORY_CATEGORIES, memory_store
 
 router = APIRouter()
 
@@ -182,3 +183,60 @@ async def control_kb_openwebui_import(request: Request):
 async def control_kb_openwebui_export(namespace: str | None = None):
     """Export br.ai.n skills, tools & prompts in Open WebUI-importable JSON format."""
     return JSONResponse(content=openwebui_sync.export_to_openwebui_format(namespace=namespace))
+
+
+@router.post("/kb/reindex")
+async def control_kb_reindex():
+    """Rebuild both SQLite FTS5 and CPU vector semantic indexes from disk."""
+    count = await asyncio.to_thread(kb_store.rebuild_index)
+    return JSONResponse(content={"ok": True, "reindexed": count})
+
+
+@router.get("/memory")
+async def control_memory_list_or_recall(
+    q: str | None = None,
+    category: str | None = None,
+    include_untrusted: bool = False,
+    limit: int = 15,
+):
+    """List or hybrid-recall personal & episodic memories."""
+    if category and category not in VALID_MEMORY_CATEGORIES:
+        return JSONResponse(status_code=400, content={"error": f"Invalid category '{category}'."})
+    if q and q.strip():
+        items = memory_store.recall(q, category=category, limit=limit, include_untrusted=include_untrusted)
+    else:
+        items = memory_store.list_all(category=category, include_untrusted=include_untrusted)[: max(1, min(limit, 50))]
+    return JSONResponse(content={"count": len(items), "memories": [m.model_dump() for m in items]})
+
+
+@router.post("/memory")
+async def control_memory_remember(request: Request):
+    """Store a typed personal/episodic memory (secrets automatically redacted)."""
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "Expected JSON object."})
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+    try:
+        item = memory_store.remember(
+            str(body.get("content") or ""),
+            category=str(body.get("category") or "fact"),  # type: ignore[arg-type]
+            tags=list(body.get("tags") or []),
+            provenance=str(body.get("provenance") or "owner"),  # type: ignore[arg-type]
+            confidence=float(body.get("confidence", 1.0)),
+            ttl_seconds=body.get("ttl_seconds"),
+            memory_id=body.get("id"),
+        )
+        return JSONResponse(content=item.model_dump())
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+
+
+@router.delete("/memory/{memory_id}")
+async def control_memory_forget(memory_id: str):
+    """Delete a stored personal/episodic memory by ID."""
+    ok = memory_store.forget(memory_id)
+    if not ok:
+        return JSONResponse(status_code=404, content={"error": f"Memory '{memory_id}' not found."})
+    return JSONResponse(content={"ok": True, "deleted": memory_id})

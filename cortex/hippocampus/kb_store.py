@@ -27,6 +27,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from cortex.hippocampus.embeddings import (
+    EmbeddingBackend,
+    cosine_similarity,
+    get_embedder,
+    pack_vector,
+    unpack_vector,
+)
 from cortex.prefrontal.config import get_config
 
 KBKind = Literal["skill", "tool", "subagent", "prompt", "doc"]
@@ -60,10 +67,14 @@ class KBEntry(BaseModel):
 
 
 class KBStore:
-    """Filesystem + SQLite FTS5 backed Knowledge Base store."""
+    """Filesystem + SQLite FTS5 + CPU-only Vector Hybrid Knowledge Base store."""
 
-    def __init__(self, kb_dir: str | Path | None = None) -> None:
+    def __init__(self, kb_dir: str | Path | None = None, *, embedder: EmbeddingBackend | None = None) -> None:
         self._explicit_dir = Path(os.path.expanduser(str(kb_dir))).resolve() if kb_dir is not None else None
+        self._embedder = embedder
+
+    def _active_embedder(self) -> EmbeddingBackend:
+        return self._embedder if self._embedder is not None else get_embedder()
 
     @property
     def root(self) -> Path:
@@ -106,19 +117,52 @@ class KBStore:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS kb_vectors (
+                entry_key TEXT PRIMARY KEY,
+                namespace TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                backend TEXT NOT NULL,
+                dim INTEGER NOT NULL,
+                vec BLOB NOT NULL
+            )
+            """
+        )
         return conn
 
     @staticmethod
     def _entry_key(namespace: str, kind: str, entry_id: str) -> str:
         return f"{_slug(namespace, 'core')}/{kind}/{_slug(entry_id, 'entry')}"
 
+    @staticmethod
+    def _embed_text_for_entry(entry: KBEntry) -> str:
+        tags_txt = " ".join(entry.tags)
+        return f"{entry.title}\n{tags_txt}\n{entry.content[:2500]}".strip()
+
     def _index_entry(self, entry: KBEntry) -> None:
         key = self._entry_key(entry.namespace, entry.kind, entry.id)
+        emb = self._active_embedder()
+        vec = emb.embed(self._embed_text_for_entry(entry), is_query=False)
+        blob = pack_vector(vec)
         with contextlib.closing(self._connect_db()) as conn, conn:
             conn.execute("DELETE FROM kb_fts WHERE entry_key = ?", (key,))
             conn.execute(
                 "INSERT INTO kb_fts (entry_key, namespace, kind, title, summary, tags, content) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (key, entry.namespace, entry.kind, entry.title, entry.summary, " ".join(entry.tags), entry.content),
+            )
+            conn.execute(
+                """
+                INSERT INTO kb_vectors (entry_key, namespace, kind, backend, dim, vec)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(entry_key) DO UPDATE SET
+                    namespace = excluded.namespace,
+                    kind = excluded.kind,
+                    backend = excluded.backend,
+                    dim = excluded.dim,
+                    vec = excluded.vec
+                """,
+                (key, entry.namespace, entry.kind, emb.name, len(vec), blob),
             )
 
     def _unindex_key(self, key: str) -> None:
@@ -126,6 +170,7 @@ class KBStore:
             return
         with contextlib.closing(self._connect_db()) as conn, conn:
             conn.execute("DELETE FROM kb_fts WHERE entry_key = ?", (key,))
+            conn.execute("DELETE FROM kb_vectors WHERE entry_key = ?", (key,))
 
     def put(
         self,
@@ -234,15 +279,22 @@ class KBStore:
         return results
 
     def rebuild_index(self) -> int:
-        """Rebuild the SQLite FTS5 index from all JSON files on disk."""
+        """Rebuild the SQLite FTS5 + vector index from all JSON files on disk."""
         entries = self.list_entries()
+        emb = self._active_embedder()
         with contextlib.closing(self._connect_db()) as conn, conn:
             conn.execute("DELETE FROM kb_fts")
+            conn.execute("DELETE FROM kb_vectors")
             for entry in entries:
                 key = self._entry_key(entry.namespace, entry.kind, entry.id)
+                vec = emb.embed(self._embed_text_for_entry(entry), is_query=False)
                 conn.execute(
                     "INSERT INTO kb_fts (entry_key, namespace, kind, title, summary, tags, content) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (key, entry.namespace, entry.kind, entry.title, entry.summary, " ".join(entry.tags), entry.content),
+                )
+                conn.execute(
+                    "INSERT INTO kb_vectors (entry_key, namespace, kind, backend, dim, vec) VALUES (?, ?, ?, ?, ?, ?)",
+                    (key, entry.namespace, entry.kind, emb.name, len(vec), pack_vector(vec)),
                 )
         return len(entries)
 
@@ -253,34 +305,67 @@ class KBStore:
         namespace: str | None = None,
         kind: str | None = None,
         limit: int = 10,
+        hybrid: bool = True,
     ) -> list[KBEntry]:
-        """Full-text search across the KB using SQLite FTS5 (safe tokenization)."""
-        tokens = re.findall(r"[a-zA-Z0-9_]+", query or "")
-        if not tokens:
+        """Hybrid SQLite FTS5 + CPU-vector Reciprocal Rank Fusion search across the KB."""
+        clean_q = (query or "").strip()
+        if not clean_q:
             return self.list_entries(namespace=namespace, kind=kind)[:limit]
 
         if not self.db_path.is_file():
             self.rebuild_index()
 
-        fts_expr = " OR ".join(f'"{t}"*' for t in tokens[:12])
-        clauses = ["kb_fts MATCH ?"]
-        params: list[Any] = [fts_expr]
-        if namespace:
-            clauses.append("namespace = ?")
-            params.append(_slug(namespace))
-        if kind:
-            clauses.append("kind = ?")
-            params.append(kind)
-        params.append(max(1, min(limit, 50)))
+        cap = max(1, min(limit, 50))
+        tokens = re.findall(r"\w+", clean_q, re.UNICODE)
+        fts_keys: list[str] = []
+        if tokens:
+            fts_expr = " OR ".join(f'"{t}"*' for t in tokens[:12])
+            clauses = ["kb_fts MATCH ?"]
+            params: list[Any] = [fts_expr]
+            if namespace:
+                clauses.append("namespace = ?")
+                params.append(_slug(namespace))
+            if kind:
+                clauses.append("kind = ?")
+                params.append(kind)
+            params.append(cap * 2)
+            sql = f"SELECT entry_key FROM kb_fts WHERE {' AND '.join(clauses)} ORDER BY rank LIMIT ?"
+            with contextlib.closing(self._connect_db()) as conn:
+                fts_keys = [r[0] for r in conn.execute(sql, params).fetchall()]
 
-        sql = f"SELECT entry_key FROM kb_fts WHERE {' AND '.join(clauses)} ORDER BY rank LIMIT ?"
-        keys: list[str] = []
-        with contextlib.closing(self._connect_db()) as conn:
-            rows = conn.execute(sql, params).fetchall()
-            keys = [r[0] for r in rows]
+        vec_keys: list[str] = []
+        if hybrid:
+            emb = self._active_embedder()
+            q_vec = emb.embed(clean_q, is_query=True)
+            v_clauses: list[str] = ["backend = ?"]
+            v_params: list[Any] = [emb.name]
+            if namespace:
+                v_clauses.append("namespace = ?")
+                v_params.append(_slug(namespace))
+            if kind:
+                v_clauses.append("kind = ?")
+                v_params.append(kind)
+            v_sql = f"SELECT entry_key, vec FROM kb_vectors WHERE {' AND '.join(v_clauses)}"
+            scored: list[tuple[float, str]] = []
+            with contextlib.closing(self._connect_db()) as conn:
+                for key, blob in conn.execute(v_sql, v_params).fetchall():
+                    sim = cosine_similarity(q_vec, unpack_vector(blob))
+                    if sim >= 0.14:
+                        scored.append((sim, key))
+            scored.sort(key=lambda item: item[0], reverse=True)
+            vec_keys = [k for _, k in scored[: cap * 2]]
 
+        # Reciprocal Rank Fusion (RRF) merges exact keyword hits and semantic hits smoothly
+        rrf_scores: dict[str, float] = {}
+        k_rrf = 60.0
+        for rank, key in enumerate(fts_keys, start=1):
+            rrf_scores[key] = rrf_scores.get(key, 0.0) + 1.0 / (k_rrf + rank)
+        for rank, key in enumerate(vec_keys, start=1):
+            rrf_scores[key] = rrf_scores.get(key, 0.0) + 1.0 / (k_rrf + rank)
+
+        ranked_keys = [k for k, _ in sorted(rrf_scores.items(), key=lambda kv: kv[1], reverse=True)[:cap]]
         found: list[KBEntry] = []
-        for key in keys:
+        for key in ranked_keys:
             parts = key.split("/", 2)
             if len(parts) == 3:
                 entry = self.get(parts[0], parts[1], parts[2])
