@@ -6,41 +6,30 @@ import asyncio
 import json
 import logging
 import os
-import re
 import time
-from datetime import UTC, datetime
 
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import context_compactor
-import mover
-from cortex.brainstem import host, vram
-from cortex.brainstem.scanner import format_scan_markdown, scan_hardware_and_models
-from cortex.cerebellum import pipeline, planner, projects, runner
-from cortex.cerebellum.state import load_project_state, summarize_state_markdown
-from cortex.hippocampus import kb_ingest, kb_merge
-from cortex.hippocampus.kb_store import VALID_KB_KINDS, kb_store
+from cortex.brainstem import vram
+from cortex.cerebellum import pipeline
 from cortex.hippocampus.workspace import (
     extract_message_text,
     get_bound_project_dir,
     get_project_tree,
     get_symbol_skeleton,
-    handle_clone_command,
     parse_file_mentions,
 )
-from cortex.nerves.doctor import handle_doctor_command
+from cortex.nerves.bang_commands import MAINTENANCE_COMMANDS, handle_bang_command
 from cortex.nerves.human_adapter import human_adapter
+from cortex.nerves.models_api import list_models, show_model
+from cortex.nerves.models_api import router as models_router
 from cortex.nerves.tools import handle_agentic_request
 from cortex.prefrontal.state import state
-from cortex.synapses.catalog import is_paid_model_vision_capable
-from cortex.synapses.llamacpp import provider_load, stop_llamacpp_server
-from cortex.synapses.paid import (
-    PaidProviderError,
-    call_paid_chat,
-    list_configured_paid_providers,
-)
+from cortex.synapses.llamacpp import provider_load
+from cortex.synapses.paid import PaidProviderError, call_paid_chat
 from cortex.synapses.registry import (
     DEFAULT_EXPERT_MODEL,
     EXPERT_CTX,
@@ -49,28 +38,23 @@ from cortex.synapses.registry import (
     ROUTER_CONFIG,
     ROUTER_MODEL,
     adapt_body,
-    discover_local_ggufs,
-    discover_ollama_models,
     get_base_url,
     get_default_expert_config,
     is_bob_auto,
     is_ollama_provider,
-    load_models_registry,
-    preset_supports_vision,
     resolve_config,
     resolve_dropdown_model,
 )
-from cortex.thalamus.policy import (
-    format_routing_markdown,
-    get_subsystem_model_override,
-    resolve_route,
-)
+from cortex.thalamus.policy import get_subsystem_model_override, resolve_route
 from cortex.thalamus.stream import stream_proxy
 from cortex.thalamus.triage import analyze_request
 
 logger = logging.getLogger("Bob-Orchestrator")
 
 router = APIRouter()
+router.include_router(models_router)
+
+__all__ = ["command_response", "list_models", "proxy_ollama", "router", "show_model", "silent_response"]
 
 
 def silent_response(is_native: bool, text: str = ""):
@@ -116,164 +100,6 @@ def command_response(text: str, is_streaming: bool = False, is_native: bool = Fa
             yield b"data: [DONE]\n\n"
 
     return StreamingResponse(_generator(), media_type="application/x-ndjson" if is_native else "text/event-stream")
-
-
-@router.get("/api/tags")
-@router.get("/v1/models")
-async def list_models(request: Request):
-    """Return Bob plus all configured presets, Ollama chat models, and local GGUFs."""
-    is_tags = "tags" in str(request.url)
-    now_ts = int(time.time())
-    registry = load_models_registry()
-
-    def _entry(
-        name: str,
-        family: str = "llama",
-        param_size: str = "Expert",
-        quant: str = "Q8_0",
-        size: int = 0,
-        supports_vision: bool | None = None,
-    ) -> dict:
-        if is_tags:
-            item: dict = {
-                "name": name,
-                "model": name,
-                "modified_at": datetime.fromtimestamp(now_ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "size": size,
-                "digest": f"brain-{abs(hash(name))}",
-                "details": {"family": family, "parameter_size": param_size, "quantization_level": quant},
-            }
-            if supports_vision is not None:
-                item["supports_vision"] = supports_vision
-            return item
-        item = {"id": name, "object": "model", "created": now_ts, "owned_by": "br.ai.n"}
-        if supports_vision is not None:
-            item["supports_vision"] = supports_vision
-        return item
-
-    default_expert_cfg = get_default_expert_config()
-    models_list: list[dict] = [
-        _entry(
-            "Bob",
-            family="orchestrator",
-            param_size="Auto",
-            quant="Dynamic",
-            supports_vision=preset_supports_vision(default_expert_cfg),
-        )
-    ]
-    seen: set[str] = {"bob"}
-
-    for preset_name, preset_cfg in registry.get("presets", {}).items():
-        if not isinstance(preset_cfg, dict) or preset_name.lower() in seen:
-            continue
-        provider = preset_cfg.get("provider", "llamacpp")
-        seen.add(preset_name.lower())
-        models_list.append(
-            _entry(
-                preset_name,
-                family=provider,
-                param_size="Preset",
-                quant="Custom",
-                supports_vision=preset_supports_vision(preset_cfg),
-            )
-        )
-
-    for om in await discover_ollama_models(registry):
-        name = om.get("name", "")
-        if not name or name.lower() in seen:
-            continue
-        seen.add(name.lower())
-        caps = om.get("capabilities")
-        om_vision = ("vision" in [str(c).lower() for c in caps]) if isinstance(caps, list) else None
-        if is_tags:
-            models_list.append(om)
-        else:
-            models_list.append(_entry(name, family="ollama", supports_vision=om_vision))
-
-    for gguf_label, gguf_cfg in discover_local_ggufs(registry).items():
-        if gguf_label.lower() in seen:
-            continue
-        seen.add(gguf_label.lower())
-        models_list.append(
-            _entry(
-                gguf_label,
-                family="llamacpp",
-                param_size="GGUF",
-                quant="Local",
-                supports_vision=preset_supports_vision(gguf_cfg),
-            )
-        )
-
-    for prov in list_configured_paid_providers():
-        if not prov["ready"]:
-            continue
-        label = f"Paid: {prov['name']}/{prov['default_model']}"
-        if label.lower() in seen:
-            continue
-        seen.add(label.lower())
-        models_list.append(
-            _entry(
-                label,
-                family="paid",
-                param_size="Cloud",
-                quant=prov["name"],
-                supports_vision=is_paid_model_vision_capable(prov["name"], prov["default_model"]),
-            )
-        )
-
-    if is_tags:
-        return JSONResponse(content={"models": models_list})
-    return JSONResponse(content={"object": "list", "data": models_list})
-
-
-@router.post("/api/show")
-async def show_model(request: Request):
-    """Provide model metadata to Open WebUI (proxying Ollama models directly)."""
-    body = await request.json()
-    requested = (body.get("name") or body.get("model") or "Bob").strip()
-
-    if is_bob_auto(requested):
-        cfg = get_default_expert_config()
-    else:
-        cfg = await resolve_dropdown_model(requested)
-
-    if is_ollama_provider(cfg):
-        try:
-            if state.http_client is not None:
-                resp = await state.http_client.post(
-                    f"{get_base_url(cfg)}/api/show",
-                    json={"name": cfg.get("model", requested)},
-                    timeout=5.0,
-                )
-                if resp.status_code == 200:
-                    return JSONResponse(content=resp.json())
-        except (httpx.HTTPError, OSError, ValueError):
-            pass
-
-    ctx = int(cfg.get("ctx_size", EXPERT_CTX))
-    caps = ["completion", "tools"]
-    if preset_supports_vision(cfg) or (
-        cfg.get("provider") == "paid"
-        and is_paid_model_vision_capable(str(cfg.get("paid_provider") or ""), str(cfg.get("model") or ""))
-    ):
-        caps.append("vision")
-
-    model_str = str(cfg.get("model") or requested)
-    provider_str = str(cfg.get("provider") or "llamacpp")
-    size_match = re.search(r"\b(\d+(?:\.\d+)?[BM])\b", model_str, re.IGNORECASE)
-    quant_match = re.search(r"\b((?:IQ|Q)\d_[A-Z0-9_]+|FP16|BF16)\b", model_str, re.IGNORECASE)
-    param_size = size_match.group(1).upper() if size_match else ("Cloud" if provider_str == "paid" else "Unknown")
-    quant_level = quant_match.group(1).upper() if quant_match else ("API" if provider_str == "paid" else "Custom")
-    arch_name = str(cfg.get("architecture") or cfg.get("paid_provider") or provider_str)
-    return JSONResponse(
-        content={
-            "modelfile": f"# Managed by br.ai.n ({provider_str})",
-            "parameters": f"num_ctx {ctx}",
-            "details": {"family": provider_str, "parameter_size": param_size, "quantization_level": quant_level},
-            "model_info": {"general.architecture": arch_name, "llama.context_length": ctx},
-            "capabilities": caps,
-        }
-    )
 
 
 @router.post("/api/chat")
@@ -381,11 +207,6 @@ async def proxy_ollama(request: Request):
             state.last_comfy_history_count = current_history_count
             asyncio.create_task(vram.free_comfyui())
 
-        maintenance_commands = [
-            "!status", "!stop", "!move", "!build", "!lock", "!unlock", "!doctor",
-            "!screen", "!gui", "!shutdown", "!scan", "!routing", "!kb",
-            "!projects", "!plan", "!approve", "!pause", "!resume", "!redirect", "!promote", "!inspect",
-        ]
         is_maintenance_followup = False
         if is_background_task and len(messages) >= 3:
             prev_user_msg = (
@@ -393,7 +214,7 @@ async def proxy_ollama(request: Request):
                 if messages[-3].get("role") == "user"
                 else ""
             )
-            if any(cmd in prev_user_msg for cmd in maintenance_commands):
+            if any(cmd in prev_user_msg for cmd in MAINTENANCE_COMMANDS):
                 is_maintenance_followup = True
 
         if is_maintenance_followup:
@@ -411,252 +232,9 @@ async def proxy_ollama(request: Request):
     # 3. Early Command Handling (Before Lock)
     prompt_lower = extract_message_text(messages[-1].get("content")).lower() if messages else ""
     if not is_background_task:
-        if "!lock" in prompt_lower:
-            state.vram_locked = True
-            return command_response("🔒 **VRAM Locked.** Expert model is persistent.", is_streaming, is_native)
-        if "!unlock" in prompt_lower:
-            state.vram_locked = False
-            state.expert_warm_until = 0.0
-            for m_name in list(state.managed_processes.keys()):
-                await stop_llamacpp_server({"model": m_name})
-            for loaded_name in await vram.get_loaded_models():
-                await vram.verified_unload(loaded_name)
-            await vram.verified_unload(ROUTER_MODEL)
-            await vram.free_comfyui()
-            return command_response("🔓 **VRAM Unlocked.** Memory cleared (Expert, Router, & ComfyUI).", is_streaming, is_native)
-        if "!code" in prompt_lower:
-            state.expert_mode = "coding"
-            logger.info("Command: Switched to Coding Mode.")
-        elif "!general" in prompt_lower:
-            state.expert_mode = "general"
-            logger.info("Command: Switched to General Mode.")
-        elif "!move" in prompt_lower:
-            logger.info("Command: Move initiated.")
-            success = await asyncio.to_thread(mover.handle_move, messages)
-            msg = "Files moved!" if "Moved" in success else "Files failed to move!"
-            return command_response(msg, is_streaming, is_native)
-        elif "!build" in prompt_lower:
-            logger.info("Command: Build pipeline triggered.")
-            build_msg = await pipeline.trigger_build_pipeline_safe(messages)
-            return command_response(build_msg, is_streaming, is_native)
-        elif prompt_lower.startswith("!clone"):
-            logger.info("Command: Clone triggered.")
-            clone_msg = await asyncio.to_thread(handle_clone_command, messages)
-            return command_response(clone_msg, is_streaming, is_native)
-        elif "!stop" in prompt_lower:
-            logger.info("Command: Stop pipeline triggered.")
-            stop_msg = await asyncio.to_thread(pipeline.stop_build_pipeline)
-            return command_response(stop_msg, is_streaming, is_native)
-        elif "!status" in prompt_lower:
-            logger.info("Command: Status check triggered.")
-            status_msg = await asyncio.to_thread(pipeline.check_build_status)
-            return command_response(status_msg, is_streaming, is_native)
-        elif "!logs" in prompt_lower:
-            logger.info("Command: Logs check triggered.")
-            logs_msg = await asyncio.to_thread(pipeline.check_build_logs)
-            return command_response(logs_msg, is_streaming, is_native)
-        elif "!doctor" in prompt_lower:
-            logger.info("Command: Doctor diagnostic check triggered.")
-            doctor_msg = await handle_doctor_command()
-            return command_response(doctor_msg, is_streaming, is_native)
-        elif "!scan" in prompt_lower:
-            logger.info("Command: Hardware & VRAM auto-scan triggered.")
-            report = await scan_hardware_and_models()
-            return command_response(format_scan_markdown(report), is_streaming, is_native)
-        elif any(cmd in prompt_lower for cmd in ("!screen on", "!gui on")):
-            logger.info("Command: Screen/GUI start triggered.")
-            res = await host.start_gui()
-            prefix = "🖥️ " if res.get("ok") else "⚠️ "
-            return command_response(f"{prefix}{res.get('message', '')}", is_streaming, is_native)
-        elif any(cmd in prompt_lower for cmd in ("!screen off", "!gui off")):
-            logger.info("Command: Screen/GUI stop triggered.")
-            force = "--force" in prompt_lower
-            res = await host.stop_gui(force=force)
-            prefix = "🌑 " if res.get("ok") else "⚠️ "
-            return command_response(f"{prefix}{res.get('message', '')}", is_streaming, is_native)
-        elif "!shutdown" in prompt_lower:
-            logger.info("Command: Host shutdown triggered.")
-            force = "--force" in prompt_lower
-            pipeline_running = await pipeline.is_pipeline_active()
-            res = await host.shutdown_host(force=force, pipeline_active=pipeline_running)
-            prefix = "⏻ " if res.get("ok") else "⚠️ "
-            return command_response(f"{prefix}{res.get('message', '')}", is_streaming, is_native)
-        elif "!routing" in prompt_lower:
-            logger.info("Command: Routing policy matrix requested.")
-            return command_response(format_routing_markdown(), is_streaming, is_native)
-        elif prompt_lower.startswith("!projects"):
-            plist = projects.list_projects()
-            if not plist:
-                return command_response("📁 No managed projects yet. Start one with `!plan <project-name> <goal>`.", is_streaming, is_native)
-            lines = ["📁 **Managed Projects (`projects/`):**\n"]
-            for p in plist:
-                lines.append(f"- `{p['name']}` - `{p['lifecycle']}` ({p.get('steps_completed', 0)}/{p.get('steps_total', 0)} steps)")
-            return command_response("\n".join(lines), is_streaming, is_native)
-        elif prompt_lower.startswith("!plan"):
-            raw = extract_message_text(messages[-1].get("content")).strip()
-            parts = raw.split(None, 2)
-            if len(parts) < 3:
-                return command_response("Usage: `!plan <project-name> <goal description>`", is_streaming, is_native)
-            try:
-                st = await planner.generate_action_plan(parts[1], parts[2])
-                reply = (
-                    summarize_state_markdown(st)
-                    + f"\n\nNext: `!approve {st.project_name}` (runs Phase 1 checkpoint) or `!approve {st.project_name} --all`"
-                )
-                return command_response(reply, is_streaming, is_native)
-            except ValueError as e:
-                return command_response(f"⚠️ **Plan failed:** {e}", is_streaming, is_native)
-        elif prompt_lower.startswith("!approve"):
-            raw = extract_message_text(messages[-1].get("content")).strip()
-            parts = raw.split()
-            if len(parts) < 2:
-                return command_response("Usage: `!approve <project-name> [--all]`", is_streaming, is_native)
-            try:
-                run_all = "--all" in parts
-                planner.approve_action_plan(parts[1], run_all=run_all)
-                st = await runner.build_runner.execute_until_pause(parts[1])
-                return command_response(summarize_state_markdown(st), is_streaming, is_native)
-            except (FileNotFoundError, ValueError) as e:
-                return command_response(f"⚠️ **Approve failed:** {e}", is_streaming, is_native)
-        elif prompt_lower.startswith("!pause"):
-            parts = extract_message_text(messages[-1].get("content")).strip().split()
-            if len(parts) < 2:
-                return command_response("Usage: `!pause <project-name>`", is_streaming, is_native)
-            try:
-                st = runner.request_pause(parts[1])
-                return command_response("⏸️ " + summarize_state_markdown(st), is_streaming, is_native)
-            except FileNotFoundError as e:
-                return command_response(f"⚠️ {e}", is_streaming, is_native)
-        elif prompt_lower.startswith("!resume"):
-            parts = extract_message_text(messages[-1].get("content")).strip().split()
-            if len(parts) < 2:
-                return command_response("Usage: `!resume <project-name> [--all]`", is_streaming, is_native)
-            try:
-                st = await runner.resume_build(parts[1], clear_phase_limit=("--all" in parts))
-                return command_response(summarize_state_markdown(st), is_streaming, is_native)
-            except FileNotFoundError as e:
-                return command_response(f"⚠️ {e}", is_streaming, is_native)
-        elif prompt_lower.startswith("!redirect"):
-            parts = extract_message_text(messages[-1].get("content")).strip().split(None, 2)
-            if len(parts) < 3:
-                return command_response("Usage: `!redirect <project-name> <new steering instruction>`", is_streaming, is_native)
-            try:
-                st = runner.redirect_build(parts[1], parts[2])
-                return command_response("🧭 **Redirect recorded.**\n\n" + summarize_state_markdown(st), is_streaming, is_native)
-            except (FileNotFoundError, ValueError) as e:
-                return command_response(f"⚠️ {e}", is_streaming, is_native)
-        elif prompt_lower.startswith("!promote"):
-            parts = extract_message_text(messages[-1].get("content")).strip().split()
-            if len(parts) < 2:
-                return command_response("Usage: `!promote <project-name>`", is_streaming, is_native)
-            try:
-                res = projects.promote_project(parts[1])
-                return command_response(
-                    f"🚀 **Promoted `{res['project_name']}` to main PC:** `{res['exported_path']}`\n"
-                    f"Test directly: `{res['run_tests_cmd']}`",
-                    is_streaming,
-                    is_native,
-                )
-            except (FileNotFoundError, FileExistsError, ValueError) as e:
-                return command_response(f"⚠️ **Promote failed:** {e}", is_streaming, is_native)
-        elif prompt_lower.startswith("!inspect"):
-            parts = extract_message_text(messages[-1].get("content")).strip().split()
-            if len(parts) < 2:
-                return command_response("Usage: `!inspect <project-name>`", is_streaming, is_native)
-            try:
-                proj_dir = projects.resolve_project_dir(parts[1])
-                st = load_project_state(proj_dir)
-                if st is None:
-                    return command_response(f"⚠️ No state found for `{parts[1]}`.", is_streaming, is_native)
-                return command_response(summarize_state_markdown(st), is_streaming, is_native)
-            except ValueError as e:
-                return command_response(f"⚠️ {e}", is_streaming, is_native)
-        elif prompt_lower.startswith("!kb"):
-            raw = extract_message_text(messages[-1].get("content")).strip()
-            tokens = raw.split(None, 2)
-            sub = tokens[1].lower() if len(tokens) > 1 else "list"
-            rest = tokens[2].strip() if len(tokens) > 2 else ""
-
-            if sub == "list":
-                ns = rest or None
-                entries = kb_store.list_entries(namespace=ns)
-                namespaces = kb_store.list_namespaces()
-                if not entries:
-                    return command_response(
-                        f"📚 **Knowledge Base is empty** (namespaces: `{namespaces or ['none']}`).\n"
-                        "Try `!kb save skill MySkill :: instructions...` or `!kb ingest https://...`.",
-                        is_streaming,
-                        is_native,
-                    )
-                lines = [f"📚 **Knowledge Base (`{len(entries)}` entries, namespaces: {', '.join(namespaces)}):**\n"]
-                for e in entries[:25]:
-                    lines.append(f"- `{e.namespace}/{e.kind}/{e.id}` - **{e.title}**")
-                return command_response("\n".join(lines), is_streaming, is_native)
-
-            if sub == "search" and rest:
-                hits = kb_store.search(rest, limit=10)
-                if not hits:
-                    return command_response(f"🔎 No KB matches for `{rest}`.", is_streaming, is_native)
-                lines = [f"🔎 **KB Search (`{rest}`):**\n"]
-                for e in hits:
-                    lines.append(f"- `{e.namespace}/{e.kind}/{e.id}` - **{e.title}**: {e.summary[:120]}")
-                return command_response("\n".join(lines), is_streaming, is_native)
-
-            if sub == "save" and "::" in rest:
-                head, body_txt = rest.split("::", 1)
-                head_parts = head.strip().split(None, 1)
-                if len(head_parts) < 2 or head_parts[0].lower() not in VALID_KB_KINDS:
-                    return command_response(
-                        f"Usage: `!kb save <{'|'.join(sorted(VALID_KB_KINDS))}> <title> :: <content>`",
-                        is_streaming,
-                        is_native,
-                    )
-                saved = kb_store.put(
-                    title=head_parts[1].strip(),
-                    content=body_txt.strip(),
-                    kind=head_parts[0].lower(),  # type: ignore[arg-type]
-                    source="chat",
-                )
-                return command_response(
-                    f"✅ Saved to KB: `{saved.namespace}/{saved.kind}/{saved.id}` (**{saved.title}**).",
-                    is_streaming,
-                    is_native,
-                )
-
-            if sub == "ingest" and rest.startswith(("http://", "https://")):
-                try:
-                    entry = await kb_ingest.ingest_web_url(rest.split()[0])
-                    return command_response(
-                        f"🌐 Ingested into KB: `{entry.namespace}/{entry.kind}/{entry.id}` (**{entry.title}**).",
-                        is_streaming,
-                        is_native,
-                    )
-                except (ValueError, RuntimeError) as e:
-                    return command_response(f"⚠️ **KB Ingest failed:** {e}", is_streaming, is_native)
-
-            if sub == "merge":
-                m_parts = rest.split()
-                if len(m_parts) < 2:
-                    return command_response("Usage: `!kb merge <source_ns> <target_ns> [--apply]`", is_streaming, is_native)
-                dry_run = "--apply" not in m_parts
-                try:
-                    m_res = kb_merge.merge_knowledge_bases(m_parts[0], m_parts[1], dry_run=dry_run)
-                    mode_lbl = "DRY-RUN Preview" if dry_run else "Applied"
-                    return command_response(
-                        f"🔀 **KB Merge ({mode_lbl}):** `{m_res['source_namespace']}` → `{m_res['target_namespace']}`\n"
-                        f"- Added: `{len(m_res['added'])}` | Skipped: `{len(m_res['skipped'])}` | Unchanged: `{len(m_res['unchanged'])}`",
-                        is_streaming,
-                        is_native,
-                    )
-                except ValueError as e:
-                    return command_response(f"⚠️ **KB Merge failed:** {e}", is_streaming, is_native)
-
-            return command_response(
-                "📚 **KB Commands:** `!kb list [ns]` | `!kb search <query>` | `!kb save <kind> <title> :: <content>` | "
-                "`!kb ingest <url>` | `!kb merge <src> <dst> [--apply]`",
-                is_streaming,
-                is_native,
-            )
+        bang_reply = await handle_bang_command(messages, prompt_lower)
+        if bang_reply is not None:
+            return command_response(bang_reply, is_streaming, is_native)
 
     # 3.5 Direct Paid Provider Fast Path (no GPU lock or local VRAM unload needed!)
     has_vision_input = bool(messages) and (
