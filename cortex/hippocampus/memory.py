@@ -279,13 +279,23 @@ class MemoryStore:
         max_chars: int = 1200,
     ) -> str:
         """Build a compact, trusted-only `[br.ai.n MEMORY]` block safe for system prompt injection."""
+        import re
+
         items = self.recall(query, limit=limit, include_untrusted=False)
         if not items:
             return ""
         lines = ["[br.ai.n MEMORY]"]
         used = len(lines[0]) + 20
         for item in items:
-            line = f"- ({item.category}, {item.provenance}) {item.content}"
+            # Flatten control chars/newlines and neutralize system prompt delimiter tags
+            safe_content = re.sub(r"[\x00-\x1f\x7f]+", " ", item.content)
+            safe_content = re.sub(
+                r"\[/?(?:br\.ai\.n|hu\.ma\.n|system)[^\]]*\]",
+                "[redacted-tag]",
+                safe_content,
+                flags=re.IGNORECASE,
+            ).strip()
+            line = f"- ({item.category}, {item.provenance}) {safe_content}"
             if used + len(line) + 1 > max_chars:
                 break
             lines.append(line)

@@ -191,7 +191,8 @@ class HumanOrganAdapter:
         # Avoid noisy loopback probes unless a local key/token is present
         if not token:
             return None
-        return httpx.AsyncClient(base_url="http://127.0.0.1:7700", headers=headers, timeout=3.0)
+        body_port = os.environ.get("HUMAN_BODY_PORT", "7700").strip() or "7700"
+        return httpx.AsyncClient(base_url=f"http://127.0.0.1:{body_port}", headers=headers, timeout=3.0)
 
     def _reset_to_standalone(self) -> None:
         if self.mode != "standalone":

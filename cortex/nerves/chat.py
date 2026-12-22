@@ -6,7 +6,9 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
+from datetime import UTC, datetime
 
 import httpx
 from fastapi import APIRouter, Request
@@ -136,7 +138,7 @@ async def list_models(request: Request):
             item: dict = {
                 "name": name,
                 "model": name,
-                "modified_at": "2026-12-18T00:00:00Z",
+                "modified_at": datetime.fromtimestamp(now_ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "size": size,
                 "digest": f"brain-{abs(hash(name))}",
                 "details": {"family": family, "parameter_size": param_size, "quantization_level": quant},
@@ -250,14 +252,25 @@ async def show_model(request: Request):
 
     ctx = int(cfg.get("ctx_size", EXPERT_CTX))
     caps = ["completion", "tools"]
-    if cfg.get("vision") or any(str(a) == "--mmproj" for a in cfg.get("args", [])):
+    if preset_supports_vision(cfg) or (
+        cfg.get("provider") == "paid"
+        and is_paid_model_vision_capable(str(cfg.get("paid_provider") or ""), str(cfg.get("model") or ""))
+    ):
         caps.append("vision")
+
+    model_str = str(cfg.get("model") or requested)
+    provider_str = str(cfg.get("provider") or "llamacpp")
+    size_match = re.search(r"\b(\d+(?:\.\d+)?[BM])\b", model_str, re.IGNORECASE)
+    quant_match = re.search(r"\b((?:IQ|Q)\d_[A-Z0-9_]+|FP16|BF16)\b", model_str, re.IGNORECASE)
+    param_size = size_match.group(1).upper() if size_match else ("Cloud" if provider_str == "paid" else "Unknown")
+    quant_level = quant_match.group(1).upper() if quant_match else ("API" if provider_str == "paid" else "Custom")
+    arch_name = str(cfg.get("architecture") or cfg.get("paid_provider") or provider_str)
     return JSONResponse(
         content={
-            "modelfile": f"# Managed by br.ai.n ({cfg.get('provider', 'llamacpp')})",
+            "modelfile": f"# Managed by br.ai.n ({provider_str})",
             "parameters": f"num_ctx {ctx}",
-            "details": {"family": cfg.get("provider", "llamacpp"), "parameter_size": "35B", "quantization_level": "IQ4_XS"},
-            "model_info": {"general.architecture": "qwen4_moe", "llama.context_length": ctx},
+            "details": {"family": provider_str, "parameter_size": param_size, "quantization_level": quant_level},
+            "model_info": {"general.architecture": arch_name, "llama.context_length": ctx},
             "capabilities": caps,
         }
     )
