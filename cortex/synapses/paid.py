@@ -22,7 +22,11 @@ from typing import Any
 import httpx
 
 from cortex.prefrontal.config import PaidProviderConfig, get_config
-from cortex.prefrontal.secrets import is_secret_configured, resolve_secret
+from cortex.prefrontal.secrets import (
+    is_secret_configured,
+    redact_secrets_in_text,
+    resolve_secret,
+)
 from cortex.prefrontal.state import state
 from cortex.synapses.catalog import (
     get_cached_provider_models,
@@ -441,7 +445,7 @@ async def call_paid_chat(
             )
             resp = await client.post(url, json=payload, headers=headers, timeout=120.0)
             if resp.status_code != 200:
-                raise PaidProviderError(f"Anthropic error ({resp.status_code}): {resp.text[:300]}")
+                raise PaidProviderError(f"Anthropic error ({resp.status_code}): {redact_secrets_in_text(resp.text[:300])}")
             oai_data = _anthropic_response_to_openai(resp.json(), target_model)
         else:
             url = f"{base}/chat/completions"
@@ -467,7 +471,7 @@ async def call_paid_chat(
 
             resp = await client.post(url, json=payload, headers=headers, timeout=120.0)
             if resp.status_code != 200:
-                raise PaidProviderError(f"{provider_name} error ({resp.status_code}): {resp.text[:300]}")
+                raise PaidProviderError(f"{provider_name} error ({resp.status_code}): {redact_secrets_in_text(resp.text[:300])}")
             oai_data = resp.json()
 
         usage = oai_data.get("usage") or {}

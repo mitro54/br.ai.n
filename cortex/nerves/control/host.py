@@ -219,8 +219,10 @@ async def control_notify_telegram(request: Request):
     `PI_ROUTER_URL/api/v1/relay/telegram` so Telegram secrets stay strictly on the always-on Pi.
     """
     import base64
+    import binascii
     import os
 
+    from cortex.nerves.human_adapter import MAX_TELEGRAM_AUDIO_B64_CHARS
     from cortex.nerves.telegram_bot import send_telegram_notification
     from cortex.prefrontal.secrets import resolve_secret
     from cortex.prefrontal.state import state
@@ -231,7 +233,14 @@ async def control_notify_telegram(request: Request):
     audio_b64 = str(body.get("audio_b64", "")).strip()
     language = str(body.get("language", "auto")).strip()
     voice_filename = str(body.get("voice_filename", "hu_ma_n.ogg"))
-    audio_bytes: bytes | None = base64.b64decode(audio_b64) if audio_b64 else None
+    if len(audio_b64) > MAX_TELEGRAM_AUDIO_B64_CHARS:
+        return JSONResponse(status_code=413, content={"ok": False, "error": "audio_b64 exceeds 10 MiB limit."})
+    audio_bytes: bytes | None = None
+    if audio_b64:
+        try:
+            audio_bytes = base64.b64decode(audio_b64, validate=True)
+        except (ValueError, binascii.Error):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid base64 audio_b64."})
 
     if speak and audio_bytes is None and text:
         try:
@@ -273,27 +282,17 @@ async def control_notify_telegram(request: Request):
     return JSONResponse(status_code=200 if res.get("ok") else 400, content=res)
 
 
-_HUMAN_ALLOWED_PREFIXES = (
-    "health",
-    "v1/policy/actions",
-    "v1/policy/evaluate",
-    "v1/approvals",
-    "v1/organs",
-    "v1/proprioception",
-    "v1/immune/status",
-    "v1/audit",
-    "v1/reflection/config",
-)
-
-
 @router.api_route("/human/{subpath:path}", methods=["GET", "POST", "PUT"], include_in_schema=False)
 async def control_human_proxy(subpath: str, request: Request):
     """Proxy allowlisted `hu.ma.n` Body policy/approval/status APIs for the Dashboard."""
-    clean_sub = subpath.strip("/")
-    if not clean_sub or ".." in clean_sub.split("/") or not any(
-        clean_sub == p or clean_sub.startswith(p + "/") for p in _HUMAN_ALLOWED_PREFIXES
-    ):
+    from cortex.nerves.human_adapter import (
+        MAX_HUMAN_PROXY_BODY_BYTES,
+        is_allowed_human_subpath,
+    )
+
+    if not is_allowed_human_subpath(subpath):
         return JSONResponse(status_code=400, content={"error": "Disallowed hu.ma.n subpath."})
+    clean_sub = subpath.strip("/")
 
     client = human_adapter._build_client()
     if client is None:
@@ -307,6 +306,8 @@ async def control_human_proxy(subpath: str, request: Request):
     if request.method in ("POST", "PUT"):
         try:
             raw_bytes = await request.body()
+            if len(raw_bytes) > MAX_HUMAN_PROXY_BODY_BYTES:
+                return JSONResponse(status_code=413, content={"error": "Proxy request body exceeds 256 KiB limit."})
             body_json = json.loads(raw_bytes) if raw_bytes else {}
         except (ValueError, UnicodeDecodeError):
             return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})

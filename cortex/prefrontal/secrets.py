@@ -43,8 +43,19 @@ _SECRET_VALUE_PATTERNS = (
     re.compile(r"(?<![A-Za-z0-9])sk-or-v1-[A-Za-z0-9]{16,}"),       # OpenRouter
     re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{20,}"),         # Google / Gemini
     re.compile(r"(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}"),      # GitHub tokens
+    re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}"),                # AWS access keys
     re.compile(r"(?<![A-Za-z0-9])\d{7,12}:[A-Za-z0-9_\-]{25,}"),    # Telegram Bot tokens
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}"),             # Bearer auth headers
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"),
 )
+
+
+def redact_secrets_in_text(text: str) -> str:
+    """Scrub raw API keys, Telegram bot tokens, Bearer tokens, and PEM keys from error/log strings."""
+    cleaned = str(text or "").replace("\x00", "")
+    for pat in _SECRET_VALUE_PATTERNS:
+        cleaned = pat.sub("<REDACTED>", cleaned)
+    return cleaned
 
 
 def load_env_once(env_path: str | Path | None = None) -> None:

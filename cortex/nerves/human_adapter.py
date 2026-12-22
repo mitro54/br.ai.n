@@ -418,5 +418,33 @@ class HumanOrganAdapter:
                 continue
 
 
+HUMAN_PROXY_ALLOWED_PREFIXES: tuple[str, ...] = (
+    "health",
+    "v1/policy/actions",
+    "v1/policy/evaluate",
+    "v1/approvals",
+    "v1/organs",
+    "v1/proprioception",
+    "v1/immune/status",
+    "v1/audit",
+    "v1/reflection/config",
+)
+MAX_HUMAN_PROXY_BODY_BYTES = 256 * 1024  # 256 KiB cap prevents OOM DoS on low-RAM Raspberry Pi
+MAX_TELEGRAM_AUDIO_B64_CHARS = 14 * 1024 * 1024  # ~10 MiB decoded audio ceiling
+
+
+def is_allowed_human_subpath(subpath: str) -> bool:
+    """Validate a `hu.ma.n` proxy subpath against traversal, URL-encoded smuggling, and strict prefix allowlist."""
+    from urllib.parse import unquote
+
+    decoded = unquote(subpath or "")
+    if "\x00" in decoded or "\\" in decoded or "//" in decoded:
+        return False
+    clean_sub = decoded.strip("/")
+    if not clean_sub or ".." in clean_sub.split("/") or "." in clean_sub.split("/"):
+        return False
+    return any(clean_sub == p or clean_sub.startswith(p + "/") for p in HUMAN_PROXY_ALLOWED_PREFIXES)
+
+
 # Process-wide singleton used by `cortex.app`, `cortex.nerves.chat`, and `cortex.nerves.control.host`
 human_adapter = HumanOrganAdapter()

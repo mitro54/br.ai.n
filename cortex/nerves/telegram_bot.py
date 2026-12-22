@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from typing import Any
 
 import httpx
@@ -35,6 +36,7 @@ logger = logging.getLogger("Bob-Telegram")
 
 MAX_TELEGRAM_MSG_LEN = 3900
 MAX_CHAT_HISTORY = 16
+_APPROVAL_ID_RE = re.compile(r"^apr-[a-f0-9]{6,24}$")
 
 
 def parse_allowed_ids(raw: str | None) -> set[int]:
@@ -287,8 +289,8 @@ class BrainTelegramBot:
         if lower.startswith(("/approve_action ", "/deny_action ")):
             is_approve = lower.startswith("/approve_action ")
             aid = cleaned.split(None, 1)[1].strip()
-            if not aid:
-                return "Usage: `/approve_action <approval_id>` or `/deny_action <approval_id>`"
+            if not _APPROVAL_ID_RE.fullmatch(aid):
+                return "⚠️ Invalid approval ID format (expected `apr-<hex>`). Run `/approvals` to list pending IDs."
             try:
                 r = await self._client.post(
                     f"{self.brain_api_url}/api/v1/control/human/v1/approvals/{aid}/decide",

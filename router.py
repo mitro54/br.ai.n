@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import binascii
 import hmac
 import json
 import logging
@@ -885,17 +886,6 @@ async def control_status():
 
 
 _SSE_CONTROL_SUBPATHS = frozenset({"events", "swarm/events"})
-_HUMAN_ALLOWED_PREFIXES = (
-    "health",
-    "v1/policy/actions",
-    "v1/policy/evaluate",
-    "v1/approvals",
-    "v1/organs",
-    "v1/proprioception",
-    "v1/immune/status",
-    "v1/audit",
-    "v1/reflection/config",
-)
 
 
 def _human_headers() -> dict[str, str]:
@@ -903,10 +893,10 @@ def _human_headers() -> dict[str, str]:
     return {"X-Human-Bus-Token": tok} if tok else {}
 
 
-def _is_allowed_human_subpath(clean_sub: str) -> bool:
-    if not clean_sub or ".." in clean_sub.split("/") or clean_sub.startswith("/"):
-        return False
-    return any(clean_sub == p or clean_sub.startswith(p + "/") for p in _HUMAN_ALLOWED_PREFIXES)
+def _is_allowed_human_subpath(subpath: str) -> bool:
+    from cortex.nerves.human_adapter import is_allowed_human_subpath
+
+    return is_allowed_human_subpath(subpath)
 
 
 def _verify_relay_auth(request: Request) -> bool:
@@ -927,6 +917,8 @@ def _verify_relay_auth(request: Request) -> bool:
 @app.post("/api/v1/relay/telegram")
 async def relay_telegram_notification(request: Request):
     """Authenticated relay letting Desktop compute nodes push Telegram alerts using the Pi's `.env`."""
+    from cortex.nerves.human_adapter import MAX_TELEGRAM_AUDIO_B64_CHARS
+
     if not _verify_relay_auth(request):
         return JSONResponse(status_code=401, content={"ok": False, "error": "Unauthorized relay token."})
     try:
@@ -938,11 +930,13 @@ async def relay_telegram_notification(request: Request):
 
     text = str(body.get("text", "")).strip()
     audio_b64 = str(body.get("audio_b64", "")).strip()
+    if len(audio_b64) > MAX_TELEGRAM_AUDIO_B64_CHARS:
+        return JSONResponse(status_code=413, content={"ok": False, "error": "audio_b64 exceeds 10 MiB limit."})
     audio_bytes: bytes | None = None
     if audio_b64:
         try:
-            audio_bytes = base64.b64decode(audio_b64)
-        except (ValueError, TypeError):
+            audio_bytes = base64.b64decode(audio_b64, validate=True)
+        except (ValueError, binascii.Error, TypeError):
             return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid base64 audio_b64."})
 
     res = await send_telegram_notification(
@@ -961,9 +955,12 @@ async def relay_telegram_notification(request: Request):
 )
 async def control_human_proxy(subpath: str, request: Request):
     """24/7 proxy from Dashboard/Telegram to the local `hu.ma.n` Hub (falls back to Desktop if Hub is there)."""
-    clean_sub = subpath.strip("/")
-    if not _is_allowed_human_subpath(clean_sub):
+    from cortex.nerves.human_adapter import MAX_HUMAN_PROXY_BODY_BYTES
+    from cortex.prefrontal.secrets import redact_secrets_in_text
+
+    if not _is_allowed_human_subpath(subpath):
         return JSONResponse(status_code=400, content={"error": "Disallowed hu.ma.n subpath."})
+    clean_sub = subpath.strip("/")
     if http_client is None:
         return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
 
@@ -972,6 +969,8 @@ async def control_human_proxy(subpath: str, request: Request):
     if request.method in ("POST", "PUT"):
         try:
             raw_bytes = await request.body()
+            if len(raw_bytes) > MAX_HUMAN_PROXY_BODY_BYTES:
+                return JSONResponse(status_code=413, content={"error": "Proxy request body exceeds 256 KiB limit."})
             body_json = json.loads(raw_bytes) if raw_bytes else {}
         except (ValueError, UnicodeDecodeError):
             return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
@@ -1004,7 +1003,7 @@ async def control_human_proxy(subpath: str, request: Request):
         except (httpx.HTTPError, OSError, ValueError) as exc:
             return JSONResponse(
                 status_code=503,
-                content={"error": f"hu.ma.n Body unreachable at {hub_url} and Desktop fallback failed: {exc}"},
+                content={"error": redact_secrets_in_text(f"hu.ma.n Body unreachable at {hub_url} and Desktop fallback failed: {exc}")},
             )
 
 
