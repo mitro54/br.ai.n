@@ -527,16 +527,21 @@ MAX_HUMAN_PROXY_BODY_BYTES = 256 * 1024  # 256 KiB cap prevents OOM DoS on low-R
 MAX_TELEGRAM_AUDIO_B64_CHARS = 14 * 1024 * 1024  # ~10 MiB decoded audio ceiling
 
 
-def is_allowed_human_subpath(subpath: str) -> bool:
-    """Validate a `hu.ma.n` proxy subpath against traversal, URL-encoded smuggling, and strict prefix allowlist."""
+def is_allowed_human_subpath(subpath: str, *, method: str = "GET") -> bool:
+    """Validate a `hu.ma.n` proxy subpath against traversal, URL-encoded smuggling, HTTP method, and strict prefix allowlist."""
     from urllib.parse import unquote
 
     decoded = unquote(subpath or "")
     if "\x00" in decoded or "\\" in decoded or "//" in decoded:
         return False
     clean_sub = decoded.strip("/")
-    if not clean_sub or ".." in clean_sub.split("/") or "." in clean_sub.split("/"):
+    parts = clean_sub.split("/")
+    if not clean_sub or ".." in parts or "." in parts:
         return False
+    verb = (method or "GET").upper()
+    if verb == "DELETE":
+        # DELETE is strictly confined to removing a named MCP connector (`v1/connectors/<name>`)
+        return len(parts) == 3 and parts[0] == "v1" and parts[1] == "connectors" and bool(parts[2])
     return any(clean_sub == p or clean_sub.startswith(p + "/") for p in HUMAN_PROXY_ALLOWED_PREFIXES)
 
 

@@ -7,7 +7,7 @@ interface Props {
   onToast: (msg: string) => void
 }
 
-const CATEGORIES: MemoryCategory[] = ['fact', 'preference', 'episode', 'project', 'summary']
+const CATEGORIES: MemoryCategory[] = ['fact', 'preference', 'decision', 'project_note', 'episode']
 
 export function MemoryManager({ onToast }: Props) {
   const [memories, setMemories] = useState<MemoryItem[]>([])

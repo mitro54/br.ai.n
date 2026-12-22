@@ -312,7 +312,15 @@ def normalize_messages_for_openai(messages: list[dict]) -> list[dict]:
                 parts.append({"type": "text", "text": str(text_part)})
             for img in raw_images:
                 if isinstance(img, str) and img:
-                    url = img if img.startswith(("data:", "http://", "https://")) else f"data:image/jpeg;base64,{img}"
+                    if img.startswith(("data:", "http://", "https://")):
+                        url = img
+                    else:
+                        mime = (
+                            "image/png"
+                            if img.startswith("iVBOR")
+                            else ("image/webp" if img.startswith("UklGR") else "image/jpeg")
+                        )
+                        url = f"data:{mime};base64,{img}"
                     parts.append({"type": "image_url", "image_url": {"url": url}})
             m["content"] = parts
 

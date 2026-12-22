@@ -129,7 +129,7 @@ export function OrgansHub({ onToast }: Props) {
     }
     if (isWatch) {
       jobSpec.target = jobTarget.trim()
-      jobSpec.interval_seconds = Math.max(30, Number(jobInterval) || 300)
+      jobSpec.interval_s = Math.max(30, Number(jobInterval) || 300)
     } else {
       jobSpec.cron_expr = jobCron.trim() || '0 9 * * *'
     }
@@ -343,7 +343,7 @@ export function OrgansHub({ onToast }: Props) {
                       </span>
                     </div>
                     <p className="mt-1 truncate font-mono text-[11px] text-slate-400">
-                      {job.cron_expr ? `cron: ${job.cron_expr}` : job.target || `every ${job.interval_seconds ?? 300}s`}
+                      {job.cron_expr ? `cron: ${job.cron_expr}` : job.target || `every ${job.interval_s ?? 300}s`}
                     </p>
                     {job.last_summary && (
                       <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">Last: {job.last_summary}</p>

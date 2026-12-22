@@ -246,7 +246,7 @@ export interface PendingApprovalItem {
   decided_at: number | null
 }
 
-export type MemoryCategory = 'fact' | 'preference' | 'episode' | 'project' | 'summary'
+export type MemoryCategory = 'fact' | 'preference' | 'decision' | 'project_note' | 'episode'
 
 export interface MemoryItem {
   id: string
@@ -266,7 +266,7 @@ export interface HeartJobItem {
   kind: 'cron' | 'timer' | 'web_watch' | 'rss_watch' | 'json_watch' | 'folder_watch' | 'health_watch' | string
   enabled: boolean
   cron_expr?: string
-  interval_seconds?: number
+  interval_s?: number
   run_at?: number | null
   target?: string
   action?: string

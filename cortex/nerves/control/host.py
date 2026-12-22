@@ -337,8 +337,8 @@ async def control_human_proxy(subpath: str, request: Request):
         is_allowed_human_subpath,
     )
 
-    if not is_allowed_human_subpath(subpath):
-        return JSONResponse(status_code=400, content={"error": "Disallowed hu.ma.n subpath."})
+    if not is_allowed_human_subpath(subpath, method=request.method):
+        return JSONResponse(status_code=400, content={"error": "Disallowed hu.ma.n subpath or method."})
     clean_sub = subpath.strip("/")
 
     client = human_adapter._build_client()

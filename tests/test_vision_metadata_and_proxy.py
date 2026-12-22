@@ -116,10 +116,70 @@ def test_human_proxy_allowlist_for_dashboard_organs_hub() -> None:
     assert is_allowed_human_subpath("v1/forge/self-mod/preflight") is False
     assert is_allowed_human_subpath("v1/turns/start") is False
 
+    # DELETE method must be strictly confined to v1/connectors/<name>
+    assert is_allowed_human_subpath("v1/connectors/github_mcp", method="DELETE") is True
+    assert is_allowed_human_subpath("v1/connectors", method="DELETE") is False
+    assert is_allowed_human_subpath("v1/approvals/apr-123", method="DELETE") is False
+    assert is_allowed_human_subpath("v1/policy/actions", method="DELETE") is False
+    assert is_allowed_human_subpath("v1/forge/skills/sk-1", method="DELETE") is False
+
+
+def test_empty_vision_models_cache_returns_false_and_mime_and_dashboard_categories() -> None:
+    import re
+
+    from cortex.hippocampus.memory import VALID_MEMORY_CATEGORIES
+    from cortex.synapses.registry import normalize_messages_for_openai
+
+    # 1. Text-only provider cached with vision_models=[] must return False (not None)
+    with tempfile.TemporaryDirectory() as td:
+        cache_file = Path(td) / "paid_cache_empty.json"
+        old = os.environ.get("BRAIN_PAID_CATALOG_CACHE")
+        os.environ["BRAIN_PAID_CATALOG_CACHE"] = str(cache_file)
+        try:
+            save_catalog_cache(
+                {
+                    "updated_at": 1700000000,
+                    "providers": {
+                        "deepseek": {
+                            "models": ["deepseek-chat", "deepseek-reasoner"],
+                            "vision_models": [],
+                            "pricing": {},
+                            "source": "models_dev",
+                            "updated_at": 1700000000,
+                        }
+                    },
+                }
+            )
+            assert is_paid_model_vision_capable("deepseek", "deepseek-chat") is False
+            assert is_paid_model_vision_capable("deepseek", "deepseek-unknown") is None
+        finally:
+            if old is None:
+                os.environ.pop("BRAIN_PAID_CATALOG_CACHE", None)
+            else:
+                os.environ["BRAIN_PAID_CATALOG_CACHE"] = old
+
+    # 2. normalize_messages_for_openai preserves PNG vs JPEG MIME magic bytes
+    msgs = normalize_messages_for_openai(
+        [{"role": "user", "content": "check", "images": ["iVBORw0KGgoAAAANS", "/9j/4AAQSkZJRg"]}]
+    )
+    parts = msgs[0]["content"]
+    assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert parts[2]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+    # 3. Dashboard MemoryManager categories must exactly match backend VALID_MEMORY_CATEGORIES
+    mem_tsx = (Path(__file__).resolve().parents[1] / "dashboard/src/components/MemoryManager.tsx").read_text(
+        encoding="utf-8"
+    )
+    m = re.search(r"const CATEGORIES:\s*MemoryCategory\[\]\s*=\s*\[([^\]]+)\]", mem_tsx)
+    assert m is not None
+    ui_cats = set(re.findall(r"'([a-z_]+)'", m.group(1)))
+    assert ui_cats == set(VALID_MEMORY_CATEGORIES), f"Dashboard categories {ui_cats} != backend {VALID_MEMORY_CATEGORIES}"
+
 
 if __name__ == "__main__":
     test_structured_vision_metadata_extraction()
     test_cached_paid_vision_lookup_and_preset_mmproj()
     test_pick_vision_model_prefers_structured_flags_over_hints()
     test_human_proxy_allowlist_for_dashboard_organs_hub()
+    test_empty_vision_models_cache_returns_false_and_mime_and_dashboard_categories()
     print("OK: test_vision_metadata_and_proxy passed!")

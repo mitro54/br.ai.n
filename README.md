@@ -17,7 +17,7 @@ Bob the Builder, Bob Ross or even Uncle Bob, any way works. If you truly want to
 - **Checkpointed Builds & Subagent Swarms:** Editable Action Plans with selectable options, Phase 1 checkpoints, pause/redirect/resume at any moment, live SSE agent activity feed, pluggable `ToolRegistry`, provider-aware sequential/parallel swarms, external git repo adoption, and host promotion.
 - **Unified Knowledge Base & Semantic/Episodic Memory (`kb/`):** Shared skills, tools, subagents, prompts, docs, and personal episodic memories backed by SQLite FTS5 + hybrid CPU-only ONNX (`fastembed`) / hash vector search, SSRF/secret-safe web & local folder ingestion, selective namespace merge with dry-run diff previews, and Open WebUI tool/prompt sync.
 - **Multiple Interfaces:**
-  - **Web Dashboard (`/dashboard`)** - Vite + React 19 + TypeScript + Tailwind v4 (including drag-and-drop `hu.ma.n` Action Policy Board and seamless approval resume)
+  - **Web Dashboard (`/dashboard`)** - Vite + React 19 + TypeScript + Tailwind v4 (Routing & Paid Models, drag-and-drop `hu.ma.n` Permissions Board & live approvals, Automation & Mind for `he.ar.t` / Skills / Reflection / MCP Connectors, Checkpointed Builds, KB & Personal/Episodic Memory, Settings & Hardware)
   - **Open WebUI** - Full chat, web search (SearXNG), RAG, and ComfyUI image generation
   - **Telegram Bot (Pi-hosted)** - Multi-model text + inbound multimodal chat (voice notes via `vo.ic.e` STT/TTS, photos via vision model, PDF/text/code document ingestion to `kb/`), host/build controls, proactive alerts, and optional Open WebUI chat/tool sync
   - **VS Code Extension (`vscode-extension/`)** - Live `.brain/state.json` audit tree, Action Plan controls, arbitrary repo adoption, and Open WebUI-synced Project Chat sidebar

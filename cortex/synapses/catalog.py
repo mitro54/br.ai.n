@@ -512,10 +512,10 @@ def is_paid_model_vision_capable(provider_name: str, model_id: str) -> bool | No
         return None
     cache = load_catalog_cache()
     entry = (cache.get("providers") or {}).get(provider_name)
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or "vision_models" not in entry:
         return None
     vision_models = entry.get("vision_models")
-    if not isinstance(vision_models, list) or not vision_models:
+    if not isinstance(vision_models, list):
         return None
     low = model_id.strip().lower()
     vision_low = {str(m).strip().lower() for m in vision_models}
