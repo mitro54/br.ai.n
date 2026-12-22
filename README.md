@@ -15,11 +15,11 @@ Bob the Builder, Bob Ross or even Uncle Bob, any way works. If you truly want to
 - **Desktop Source of Truth & `.env`-Only Secrets:** All settings live in [`brain.toml`](brain.toml); all API keys and tokens live strictly in `.env` (`chmod 600`) with active inline-secret rejection and write-only Dashboard key entry.
 - **Hybrid Local + Dynamic Paid Routing:** Single-GPU mutex safety (`gpu_lock`), KV-cache-preserving context compaction, VRAM/GGUF context auto-scanner, and per-subsystem routing (`local_only` / `auto_escalate` / `paid_only`) with zero hardcoded cloud model lists (live provider `/models` API -> `models.dev` -> local cache).
 - **Checkpointed Builds & Subagent Swarms:** Editable Action Plans with selectable options, Phase 1 checkpoints, pause/redirect/resume at any moment, live SSE agent activity feed, pluggable `ToolRegistry`, provider-aware sequential/parallel swarms, external git repo adoption, and host promotion.
-- **Unified Knowledge Base (`kb/`):** Shared skills, tools, subagents, prompts, and docs backed by SQLite FTS5, SSRF/secret-safe web & local folder ingestion, selective namespace merge with dry-run diff previews, and Open WebUI tool/prompt sync.
+- **Unified Knowledge Base & Semantic/Episodic Memory (`kb/`):** Shared skills, tools, subagents, prompts, docs, and personal episodic memories backed by SQLite FTS5 + hybrid CPU-only ONNX (`fastembed`) / hash vector search, SSRF/secret-safe web & local folder ingestion, selective namespace merge with dry-run diff previews, and Open WebUI tool/prompt sync.
 - **Multiple Interfaces:**
-  - **Web Dashboard (`/dashboard`)** - Vite + React 19 + TypeScript + Tailwind v4
+  - **Web Dashboard (`/dashboard`)** - Vite + React 19 + TypeScript + Tailwind v4 (including drag-and-drop `hu.ma.n` Action Policy Board and seamless approval resume)
   - **Open WebUI** - Full chat, web search (SearXNG), RAG, and ComfyUI image generation
-  - **Telegram Bot (Pi-hosted)** - Multi-model chat, host/build controls, proactive build alerts, and optional Open WebUI chat/tool sync
+  - **Telegram Bot (Pi-hosted)** - Multi-model text + inbound multimodal chat (voice notes via `vo.ic.e` STT/TTS, photos via vision model, PDF/text/code document ingestion to `kb/`), host/build controls, proactive alerts, and optional Open WebUI chat/tool sync
   - **VS Code Extension (`vscode-extension/`)** - Live `.brain/state.json` audit tree, Action Plan controls, arbitrary repo adoption, and Open WebUI-synced Project Chat sidebar
 
 ---
@@ -62,8 +62,8 @@ br.ai.n/
 │   ├── synapses/          # registry.py, llamacpp.py, paid.py, catalog.py
 │   ├── thalamus/          # policy.py, escalation.py, triage.py, stream.py
 │   ├── cerebellum/        # state.py, projects.py, planner.py, runner.py, executor.py, tools_registry.py, swarm.py, telemetry.py, templates.py, pipeline.py
-│   ├── hippocampus/       # kb_store.py, kb_ingest.py, kb_merge.py, openwebui_sync.py, openwebui_chats.py, workspace.py
-│   └── nerves/            # chat.py, control/{host,routing,projects,kb,owui,swarm}.py, internal.py, tools.py, doctor.py, telegram_bot.py
+│   ├── hippocampus/       # kb_store.py, embeddings.py, memory.py, kb_ingest.py, kb_merge.py, openwebui_sync.py, openwebui_chats.py, workspace.py
+│   └── nerves/            # chat.py, control/{host,routing,projects,kb,owui,swarm}.py, internal.py, tools.py, doctor.py, telegram_bot.py, telegram_media.py
 ├── dashboard/             # Vite + React 19 + TS + Tailwind v4 SPA (/dashboard)
 ├── vscode-extension/      # VS Code Activity Bar extension (audit, automations & Project Chat)
 ├── cline-builder/         # Docker-sandboxed autonomous builder + MCP server

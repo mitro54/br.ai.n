@@ -148,7 +148,13 @@ Send any plain text message to chat with your currently selected model (defaults
 | `/promote <name>` | Export/copy a verified project to the host PC |
 | `/kb <query>` | Search the unified Knowledge Base (`kb/`) |
 
-### Proactive Build Notifications
+### Inbound Multimodal Support (`telegram_media.py`)
+Authorized users can send more than plain text directly in Telegram:
+- **Voice Notes & Audio:** Automatically transcribed through `vo.ic.e` (`audio.listen`), processed by your selected model, and answered with both text and an optional synthesized voice note (`audio.speak` -> Telegram `sendVoice`).
+- **Photos & Screenshots:** Automatically routed to a vision-capable model (local Qwen4 Vision or configured paid vision model) with your caption as the prompt.
+- **Documents (`.pdf`, `.md`, `.txt`, `.py`, `.json`, `.csv`, etc.):** Secret-scanned and ingested into `kb/` (with strict size caps and inline-secret blocking) before answering your question about the file.
+
+### Proactive Build Notifications & Seamless Approval Resume
 While the bot is running, it polls `/api/v1/control/projects` every ~15 seconds and automatically messages all authorized `TELEGRAM_ALLOWED_USER_IDS` when any project transitions to:
 - `awaiting_approval` (Action Plan ready for review)
 - `paused` (Phase checkpoint reached - ready for testing/steering)
