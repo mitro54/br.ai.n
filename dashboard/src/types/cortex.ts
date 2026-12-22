@@ -202,3 +202,46 @@ export interface HardwareScanReport {
     }
   }>
 }
+
+export type ActionPolicyTier = 'auto_allow' | 'ask_once' | 'always_approve' | 'blocked'
+
+export interface ActionPolicyItem {
+  capability: string
+  category: string
+  organ: string
+  description: string
+  risk: string
+  tier: ActionPolicyTier
+  configured_tier: ActionPolicyTier
+  default_tier: ActionPolicyTier
+  attached: boolean
+  taint_protected: boolean
+  sandbox_blocked: boolean
+  forged: boolean
+}
+
+export interface ActionPolicyBoard {
+  tiers: ActionPolicyTier[]
+  default_new_action_policy: ActionPolicyTier
+  sandbox_only_mode: boolean
+  taint_gating_enabled: boolean
+  node_role: string
+  actions: ActionPolicyItem[]
+  persisted?: boolean
+}
+
+export interface PendingApprovalItem {
+  approval_id: string
+  capability: string
+  reason: string
+  organ_id: string
+  turn_id: string | null
+  payload_preview: Record<string, unknown>
+  tainted: boolean
+  taint_sources: string[]
+  created_at: number
+  expires_at: number
+  status: 'pending' | 'approved' | 'denied' | 'expired'
+  decided_by: string
+  decided_at: number | null
+}

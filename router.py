@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hmac
 import json
 import logging
 import os
@@ -40,6 +42,12 @@ DESKTOP_ORCHESTRATOR_URL = f"http://{DESKTOP_IP}:{DESKTOP_PORT}"
 # Desktop Waker Service (already running on this Pi at port 8000)
 WAKER_URL = os.getenv("WAKER_URL", "http://localhost:8000")
 WAKER_TOKEN = os.getenv("WAKER_TOKEN", "")
+
+# Always-On hu.ma.n Hub Body (optional; runs locally on Pi in Hub role)
+HUMAN_BODY_URL = os.getenv("HUMAN_BODY_URL", "http://127.0.0.1:7700").rstrip("/")
+HUMAN_BUS_TOKEN = os.getenv("HUMAN_BUS_TOKEN", "").strip()
+# Allow Pi to answer with configured paid cloud APIs when Desktop is offline (zero GPU required)
+PI_PAID_OFFLINE_FALLBACK = os.getenv("PI_PAID_OFFLINE_FALLBACK", "true").lower() == "true"
 
 # Desktop remote startup (SSH into desktop to launch orchestrator on demand)
 DESKTOP_SSH_USER = os.getenv("DESKTOP_SSH_USER", "")
@@ -877,6 +885,127 @@ async def control_status():
 
 
 _SSE_CONTROL_SUBPATHS = frozenset({"events", "swarm/events"})
+_HUMAN_ALLOWED_PREFIXES = (
+    "health",
+    "v1/policy/actions",
+    "v1/policy/evaluate",
+    "v1/approvals",
+    "v1/organs",
+    "v1/proprioception",
+    "v1/immune/status",
+    "v1/audit",
+    "v1/reflection/config",
+)
+
+
+def _human_headers() -> dict[str, str]:
+    tok = os.getenv("HUMAN_BUS_TOKEN", "").strip() or HUMAN_BUS_TOKEN
+    return {"X-Human-Bus-Token": tok} if tok else {}
+
+
+def _is_allowed_human_subpath(clean_sub: str) -> bool:
+    if not clean_sub or ".." in clean_sub.split("/") or clean_sub.startswith("/"):
+        return False
+    return any(clean_sub == p or clean_sub.startswith(p + "/") for p in _HUMAN_ALLOWED_PREFIXES)
+
+
+def _verify_relay_auth(request: Request) -> bool:
+    """Authenticate internal Desktop -> Pi relay requests using HUMAN_BUS_TOKEN or WAKER_TOKEN."""
+    provided = (
+        request.headers.get("x-human-bus-token", "").strip()
+        or request.headers.get("x-auth-token", "").strip()
+    )
+    if not provided:
+        return False
+    candidates = [
+        os.getenv("HUMAN_BUS_TOKEN", "").strip() or HUMAN_BUS_TOKEN,
+        os.getenv("WAKER_TOKEN", "").strip() or WAKER_TOKEN,
+    ]
+    return any(tok and hmac.compare_digest(provided, tok) for tok in candidates)
+
+
+@app.post("/api/v1/relay/telegram")
+async def relay_telegram_notification(request: Request):
+    """Authenticated relay letting Desktop compute nodes push Telegram alerts using the Pi's `.env`."""
+    if not _verify_relay_auth(request):
+        return JSONResponse(status_code=401, content={"ok": False, "error": "Unauthorized relay token."})
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid JSON body."})
+
+    from cortex.nerves.telegram_bot import send_telegram_notification
+
+    text = str(body.get("text", "")).strip()
+    audio_b64 = str(body.get("audio_b64", "")).strip()
+    audio_bytes: bytes | None = None
+    if audio_b64:
+        try:
+            audio_bytes = base64.b64decode(audio_b64)
+        except (ValueError, TypeError):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid base64 audio_b64."})
+
+    res = await send_telegram_notification(
+        text=text,
+        audio_bytes=audio_bytes,
+        voice_filename=str(body.get("voice_filename", "hu_ma_n.ogg")),
+        http_client=http_client,
+    )
+    return JSONResponse(status_code=200 if res.get("ok") else 400, content=res)
+
+
+@app.api_route(
+    "/api/v1/control/human/{subpath:path}",
+    methods=["GET", "POST", "PUT"],
+    include_in_schema=False,
+)
+async def control_human_proxy(subpath: str, request: Request):
+    """24/7 proxy from Dashboard/Telegram to the local `hu.ma.n` Hub (falls back to Desktop if Hub is there)."""
+    clean_sub = subpath.strip("/")
+    if not _is_allowed_human_subpath(clean_sub):
+        return JSONResponse(status_code=400, content={"error": "Disallowed hu.ma.n subpath."})
+    if http_client is None:
+        return JSONResponse(status_code=503, content={"error": "Router HTTP client not initialized."})
+
+    qs = f"?{request.url.query}" if request.url.query else ""
+    body_json = None
+    if request.method in ("POST", "PUT"):
+        try:
+            raw_bytes = await request.body()
+            body_json = json.loads(raw_bytes) if raw_bytes else {}
+        except (ValueError, UnicodeDecodeError):
+            return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+
+    hub_url = (os.getenv("HUMAN_BODY_URL", "").strip() or HUMAN_BODY_URL).rstrip("/")
+    target = f"{hub_url}/{clean_sub}{qs}"
+    try:
+        if body_json is not None:
+            resp = await http_client.request(
+                request.method, target, json=body_json, headers=_human_headers(), timeout=10.0
+            )
+        else:
+            resp = await http_client.request(request.method, target, headers=_human_headers(), timeout=10.0)
+        ctype = resp.headers.get("content-type", "application/json")
+        if "application/json" in ctype:
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+        return Response(content=resp.content, status_code=resp.status_code, media_type=ctype)
+    except (httpx.HTTPError, OSError, ValueError):
+        # Graceful fallback if user runs hu.ma.n on Desktop instead of on the Pi Hub
+        desktop_target = f"{DESKTOP_ORCHESTRATOR_URL}/api/v1/control/human/{clean_sub}{qs}"
+        try:
+            if body_json is not None:
+                dresp = await http_client.request(request.method, desktop_target, json=body_json, timeout=10.0)
+            else:
+                dresp = await http_client.request(request.method, desktop_target, timeout=10.0)
+            ctype = dresp.headers.get("content-type", "application/json")
+            if "application/json" in ctype:
+                return JSONResponse(status_code=dresp.status_code, content=dresp.json())
+            return Response(content=dresp.content, status_code=dresp.status_code, media_type=ctype)
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            return JSONResponse(
+                status_code=503,
+                content={"error": f"hu.ma.n Body unreachable at {hub_url} and Desktop fallback failed: {exc}"},
+            )
 
 
 @app.api_route(
@@ -1074,14 +1203,188 @@ def _set_expert_warm(duration: int = 600):
     logger.info(f"Expert warm timer set for {duration}s.")
 
 
-async def _forward_to_desktop(body: dict, path: str, is_native: bool, is_streaming: bool):
-    """Forward a request to the desktop orchestrator, waking it via WoL if necessary."""
+def _parse_explicit_paid_model(model_name: str) -> tuple[str | None, str | None]:
+    """Parse explicit paid model names like `Paid (anthropic: claude-sonnet-4-6)` or `paid:openai:gpt-4o`."""
+    raw = (model_name or "").strip()
+    m = re.match(r"^paid\s*\(\s*([a-z0-9_-]+)\s*:\s*([^)]+)\s*\)$", raw, flags=re.IGNORECASE)
+    if m:
+        return m.group(1).strip().lower(), m.group(2).strip()
+    m2 = re.match(r"^paid:([a-z0-9_-]+):(.+)$", raw, flags=re.IGNORECASE)
+    if m2:
+        return m2.group(1).strip().lower(), m2.group(2).strip()
+    return None, None
 
-    # Ensure desktop is alive (wake + start if needed)
+
+async def _try_paid_model_on_pi(
+    body: dict,
+    requested_model: str,
+    is_streaming: bool,
+    is_native: bool,
+    *,
+    force_provider: str | None = None,
+    force_model: str | None = None,
+):
+    """Execute a paid cloud LLM call directly from the always-on Pi (zero GPU needed).
+
+    Returns a FastAPI Response if handled, or None if no paid provider is configured on the Pi.
+    """
+    try:
+        from cortex.synapses.paid import (
+            PaidProviderError,
+            call_paid_chat,
+            resolve_active_paid_provider,
+        )
+    except ImportError:
+        return None
+
+    provider_name = force_provider
+    model_id = force_model
+    if not provider_name:
+        resolved = resolve_active_paid_provider()
+        if resolved is None:
+            return None
+        provider_name, _pcfg = resolved
+
+    messages = body.get("messages") or []
+    try:
+        oai_data = await call_paid_chat(
+            provider_name,
+            messages,
+            model=model_id,
+            temperature=body.get("temperature"),
+            max_tokens=int(body.get("max_tokens") or 4096),
+            tools=body.get("tools"),
+        )
+    except PaidProviderError as exc:
+        logger.warning("Pi paid cloud call failed (%s): %s", provider_name, exc)
+        return None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Unexpected Pi paid cloud error (%s): %s", provider_name, exc)
+        return None
+
+    reply_text = (
+        ((oai_data.get("choices") or [{}])[0].get("message") or {}).get("content", "")
+        or ""
+    )
+    if not is_streaming and not is_native:
+        return JSONResponse(content=oai_data)
+    return _command_response(reply_text, is_streaming, is_native)
+
+
+async def _evaluate_wake_desktop_policy(requested_model: str) -> tuple[bool, bool, str, str]:
+    """Check `hu.ma.n` ActionPolicyGate for `edge.wake_desktop` before sending WoL.
+
+    Returns `(allowed, requires_confirm, approval_id, reason)`.
+    If `hu.ma.n` is not running on this Pi, preserves legacy auto-wake behavior `(True, False, "", "")`.
+    """
+    if http_client is None:
+        return True, False, "", ""
+    hub_url = (os.getenv("HUMAN_BODY_URL", "").strip() or HUMAN_BODY_URL).rstrip("/")
+    headers = _human_headers()
+    try:
+        ev = await http_client.post(
+            f"{hub_url}/v1/policy/evaluate",
+            json={"capability": "edge.wake_desktop", "risk": "privileged"},
+            headers=headers,
+            timeout=3.0,
+        )
+        if ev.status_code != 200:
+            return True, False, "", ""
+        data = ev.json()
+        if data.get("allowed", True):
+            return True, False, "", str(data.get("reason", ""))
+
+        requires_confirm = bool(data.get("requires_owner_confirm", False))
+        reason = str(data.get("reason", "Desktop wake requires owner approval."))
+        approval_id = ""
+        if requires_confirm:
+            apr_resp = await http_client.post(
+                f"{hub_url}/v1/approvals/request",
+                json={
+                    "capability": "edge.wake_desktop",
+                    "organ_id": "pi-edge",
+                    "reason": f"Wake Desktop PC to serve model '{requested_model}'",
+                    "payload_preview": {"model": requested_model, "trigger": "chat_request"},
+                },
+                headers=headers,
+                timeout=3.0,
+            )
+            if apr_resp.status_code == 200:
+                approval_id = str(apr_resp.json().get("approval_id", ""))
+                # Best-effort proactive Telegram alert from the Pi's own .env
+                try:
+                    from cortex.nerves.telegram_bot import send_telegram_notification
+
+                    await send_telegram_notification(
+                        text=(
+                            f"🔐 Approval needed (`{approval_id}`): Wake Desktop PC for `{requested_model}`.\n"
+                            f"Reply `/approve_action {approval_id}` or `/deny_action {approval_id}` "
+                            "(or decide in the Dashboard Permissions tab)."
+                        ),
+                        http_client=http_client,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Optional Telegram approval push skipped: %s", exc)
+        return False, requires_confirm, approval_id, reason
+    except (httpx.HTTPError, OSError, ValueError):
+        return True, False, "", ""
+
+
+async def _forward_to_desktop(body: dict, path: str, is_native: bool, is_streaming: bool):
+    """Forward a request to the desktop orchestrator, honoring paid-on-Pi & wake permissions."""
+    requested_model = (body.get("model") or "Bob").strip()
+
+    # 1. Explicit paid cloud model selected: run directly on Pi with zero GPU needed (even if Desktop is asleep!)
+    paid_prov, paid_mod = _parse_explicit_paid_model(requested_model)
+    if paid_prov:
+        paid_resp = await _try_paid_model_on_pi(
+            body,
+            requested_model,
+            is_streaming,
+            is_native,
+            force_provider=paid_prov,
+            force_model=paid_mod,
+        )
+        if paid_resp is not None:
+            logger.info("Handled explicit paid model '%s' directly on Pi Hub (zero GPU).", requested_model)
+            return paid_resp
+
+    # 2. If Desktop is offline, check `hu.ma.n` ActionPolicyGate before waking the PC
     if not await is_desktop_online():
+        allowed, req_confirm, approval_id, reason = await _evaluate_wake_desktop_policy(requested_model)
+        if not allowed:
+            # If user is using Bob auto-route and Pi has a paid provider configured, answer via paid cloud seamlessly!
+            if _is_bob_auto(requested_model) and PI_PAID_OFFLINE_FALLBACK:
+                paid_resp = await _try_paid_model_on_pi(body, requested_model, is_streaming, is_native)
+                if paid_resp is not None:
+                    logger.info("Desktop asleep & wake gated; answered via Pi paid cloud fallback.")
+                    return paid_resp
+            if req_confirm:
+                msg = (
+                    f"🔐 **Desktop PC is offline** and `edge.wake_desktop` requires your approval.\n\n"
+                    f"- Reason: {reason}\n"
+                    + (f"- Approval ID: `{approval_id}`\n" if approval_id else "")
+                    + "- Approve in Telegram with `/approve_action "
+                    + (approval_id or "<id>")
+                    + "` or in the **Dashboard -> Permissions** tab.\n"
+                    "- Tip: Drag `edge.wake_desktop` to **Auto-Allow** in the Dashboard if you want automatic Wake-on-LAN."
+                )
+            else:
+                msg = (
+                    f"⛔ **Desktop PC is offline** and `edge.wake_desktop` is currently **blocked**.\n\n"
+                    f"Reason: {reason}\n"
+                    "Update the policy in the **Dashboard -> Permissions** tab or wake manually with `/wake`."
+                )
+            return _command_response(msg, is_streaming, is_native)
+
         logger.info("Desktop offline for heavy request. Initiating wake sequence...")
         ready = await ensure_desktop_ready()
         if not ready:
+            if PI_PAID_OFFLINE_FALLBACK:
+                paid_resp = await _try_paid_model_on_pi(body, requested_model, is_streaming, is_native)
+                if paid_resp is not None:
+                    logger.info("Desktop wake failed; fell back to Pi paid cloud model.")
+                    return paid_resp
             msg = (
                 "⚠️ **Desktop is offline** and could not be woken up.\n\n"
                 "Please check that:\n"

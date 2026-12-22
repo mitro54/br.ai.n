@@ -139,6 +139,7 @@ class BrainTelegramBot:
         self._owui_chat_ids: dict[int, str] = {}
         self._last_owui_chats: dict[int, list[dict[str, Any]]] = {}
         self._known_project_states: dict[str, tuple[str, int]] = {}
+        self._notified_approval_ids: set[str] = set()
 
     @property
     def tg_base(self) -> str:
@@ -249,13 +250,67 @@ class BrainTelegramBot:
                 "  /wake - Wake Desktop PC via WoL\n"
                 "  /screen on | /screen off - Start/stop Desktop GUI\n"
                 "  /shutdown - Safe Desktop shutdown\n"
-                "  /routing - Routing policy matrix & daily spend\n\n"
+                "  /routing - Routing policy matrix & daily spend\n"
+                "  /approvals - List pending hu.ma.n permission approvals\n"
+                "  /approve_action <id> | /deny_action <id> - Decide a pending approval\n\n"
                 "Build & Automation Controls:\n"
                 "  /projects, /plan <name> <goal>, /approve <name> [--all]\n"
                 "  /pause <name>, /resume <name>, /redirect <name> <note>, /promote <name>\n"
                 "  /kb list|search|ingest|merge\n\n"
                 "Or send any regular message to chat with your selected model!"
             )
+
+        if lower == "/approvals":
+            try:
+                r = await self._client.get(
+                    f"{self.brain_api_url}/api/v1/control/human/v1/approvals",
+                    params={"status": "pending"},
+                    timeout=10.0,
+                )
+                if r.status_code != 200:
+                    return f"⚠️ Could not fetch pending approvals (HTTP {r.status_code}). Is hu.ma.n running?"
+                items = r.json().get("approvals", [])
+                if not items:
+                    return "✅ No pending hu.ma.n approvals."
+                lines = ["🔐 Pending hu.ma.n Approvals:"]
+                for item in items[:10]:
+                    taint_flag = " [TAINTED]" if item.get("tainted") else ""
+                    lines.append(
+                        f"- `{item['approval_id']}` · `{item['capability']}`{taint_flag}\n"
+                        f"  {item.get('reason', '')[:140]}"
+                    )
+                lines.append("\nReply `/approve_action <id>` or `/deny_action <id>`.")
+                return "\n".join(lines)
+            except (httpx.HTTPError, ValueError) as e:
+                return f"⚠️ Approvals lookup failed: {e}"
+
+        if lower.startswith(("/approve_action ", "/deny_action ")):
+            is_approve = lower.startswith("/approve_action ")
+            aid = cleaned.split(None, 1)[1].strip()
+            if not aid:
+                return "Usage: `/approve_action <approval_id>` or `/deny_action <approval_id>`"
+            try:
+                r = await self._client.post(
+                    f"{self.brain_api_url}/api/v1/control/human/v1/approvals/{aid}/decide",
+                    json={"decision": "approve" if is_approve else "deny", "decided_by": "telegram"},
+                    timeout=10.0,
+                )
+                if r.status_code != 200:
+                    return f"⚠️ Could not update approval `{aid}` (HTTP {r.status_code}): {r.text[:160]}"
+                data = r.json()
+                cap = str(data.get("capability", ""))
+                st = str(data.get("status", ""))
+                if is_approve and cap == "edge.wake_desktop" and st == "approved":
+                    try:
+                        w = await self._client.get(f"{self.brain_api_url}/wake-desktop", timeout=150.0)
+                        w_msg = w.json().get("message", "Wake triggered.") if w.status_code == 200 else f"HTTP {w.status_code}"
+                        return f"✅ Approved `{aid}` (`edge.wake_desktop`). Desktop wake result: {w_msg}"
+                    except (httpx.HTTPError, ValueError) as exc:
+                        return f"✅ Approved `{aid}` (`edge.wake_desktop`), but wake request reported: {exc}"
+                icon = "✅" if st == "approved" else "🛑"
+                return f"{icon} Approval `{aid}` (`{cap}`) marked `{st}`."
+            except (httpx.HTTPError, ValueError) as e:
+                return f"⚠️ Approval decision failed: {e}"
 
         if lower == "/clear":
             self._histories.pop(chat_id, None)
@@ -479,6 +534,27 @@ class BrainTelegramBot:
                 alerts.append(
                     f"🔔 Build Update · `{name}` -> `{lifecycle}` ({done}/{total} steps){next_hint}"
                 )
+
+        # Also check pending hu.ma.n approvals (e.g. edge.wake_desktop, privileged actions)
+        try:
+            ar = await self._client.get(
+                f"{self.brain_api_url}/api/v1/control/human/v1/approvals",
+                params={"status": "pending"},
+                timeout=4.0,
+            )
+            if ar.status_code == 200:
+                for item in ar.json().get("approvals", []):
+                    aid = str(item.get("approval_id", ""))
+                    if aid and aid not in self._notified_approval_ids:
+                        self._notified_approval_ids.add(aid)
+                        taint_flag = " [TAINTED]" if item.get("tainted") else ""
+                        alerts.append(
+                            f"🔐 Approval Needed · `{aid}` (`{item.get('capability', '')}`){taint_flag}\n"
+                            f"{str(item.get('reason', ''))[:160]}\n"
+                            f"Reply `/approve_action {aid}` or `/deny_action {aid}`."
+                        )
+        except (httpx.HTTPError, ValueError):
+            pass
 
         if alerts and self.allowed_ids:
             for cid in self.allowed_ids:

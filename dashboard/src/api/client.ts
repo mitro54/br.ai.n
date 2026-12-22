@@ -1,8 +1,11 @@
 import type {
+  ActionPolicyBoard,
+  ActionPolicyTier,
   HardwareScanReport,
   KBEntry,
   KBMergeResult,
   NodeStatusResponse,
+  PendingApprovalItem,
   ProjectBuildState,
   ProjectListItem,
   RoutingSnapshot,
@@ -148,5 +151,31 @@ export const cortexApi = {
     apiJson<KBMergeResult>('/api/v1/control/kb/merge', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  // hu.ma.n Body Permissions & Live Approvals (24/7 via Hub or local Unix socket)
+  getHumanPolicies: () => apiJson<ActionPolicyBoard>('/api/v1/control/human/v1/policy/actions'),
+  updateHumanPolicies: (payload: {
+    action_policies?: Record<string, ActionPolicyTier>
+    default_new_action_policy?: ActionPolicyTier
+    sandbox_only_mode?: boolean
+    persist?: boolean
+  }) =>
+    apiJson<ActionPolicyBoard>('/api/v1/control/human/v1/policy/actions', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  listHumanApprovals: (status?: string) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+    return apiJson<{ approvals: PendingApprovalItem[] }>(`/api/v1/control/human/v1/approvals${qs}`)
+  },
+  decideHumanApproval: (approvalId: string, decision: 'approve' | 'deny', rememberSession = false) =>
+    apiJson<PendingApprovalItem>(`/api/v1/control/human/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({
+        decision,
+        decided_by: 'dashboard',
+        remember_session: rememberSession,
+      }),
     }),
 }

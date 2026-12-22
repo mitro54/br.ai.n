@@ -213,16 +213,24 @@ async def control_human_body_invoke(request: Request):
 
 @router.post("/notify/telegram")
 async def control_notify_telegram(request: Request):
-    """Send a proactive text message and/or synthesized voice note to the owner via Telegram."""
+    """Send a proactive text message and/or synthesized voice note to the owner via Telegram.
+
+    If `TELEGRAM_BOT_TOKEN` is not set locally on Desktop, automatically relays through
+    `PI_ROUTER_URL/api/v1/relay/telegram` so Telegram secrets stay strictly on the always-on Pi.
+    """
     import base64
+    import os
 
     from cortex.nerves.telegram_bot import send_telegram_notification
+    from cortex.prefrontal.secrets import resolve_secret
+    from cortex.prefrontal.state import state
 
     body = await request.json()
     text = str(body.get("text", "")).strip()
     speak = bool(body.get("speak", False))
     audio_b64 = str(body.get("audio_b64", "")).strip()
     language = str(body.get("language", "auto")).strip()
+    voice_filename = str(body.get("voice_filename", "hu_ma_n.ogg"))
     audio_bytes: bytes | None = base64.b64decode(audio_b64) if audio_b64 else None
 
     if speak and audio_bytes is None and text:
@@ -234,13 +242,84 @@ async def control_notify_telegram(request: Request):
             )
             b64_out = str((tts_res.get("output") or {}).get("audio_b64", ""))
             if b64_out:
+                audio_b64 = b64_out
                 audio_bytes = base64.b64decode(b64_out)
         except Exception as exc:  # noqa: BLE001
             return JSONResponse(status_code=503, content={"ok": False, "error": f"vo.ic.e TTS failed: {exc}"})
 
+    local_tok = resolve_secret("TELEGRAM_BOT_TOKEN")
+    pi_relay_url = os.getenv("PI_ROUTER_URL", "").strip().rstrip("/")
+    if not local_tok and pi_relay_url:
+        relay_tok = resolve_secret("HUMAN_BUS_TOKEN") or resolve_secret("WAKER_TOKEN") or ""
+        headers = {"X-Human-Bus-Token": relay_tok} if relay_tok else {}
+        try:
+            client = state.http_client
+            if client is not None:
+                resp = await client.post(
+                    f"{pi_relay_url}/api/v1/relay/telegram",
+                    json={"text": text, "audio_b64": audio_b64, "voice_filename": voice_filename},
+                    headers=headers,
+                    timeout=20.0,
+                )
+                return JSONResponse(status_code=resp.status_code, content=resp.json())
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(status_code=503, content={"ok": False, "error": f"Pi Telegram relay failed: {exc}"})
+
     res = await send_telegram_notification(
         text=text,
         audio_bytes=audio_bytes,
-        voice_filename=str(body.get("voice_filename", "hu_ma_n.ogg")),
+        voice_filename=voice_filename,
     )
     return JSONResponse(status_code=200 if res.get("ok") else 400, content=res)
+
+
+_HUMAN_ALLOWED_PREFIXES = (
+    "health",
+    "v1/policy/actions",
+    "v1/policy/evaluate",
+    "v1/approvals",
+    "v1/organs",
+    "v1/proprioception",
+    "v1/immune/status",
+    "v1/audit",
+    "v1/reflection/config",
+)
+
+
+@router.api_route("/human/{subpath:path}", methods=["GET", "POST", "PUT"], include_in_schema=False)
+async def control_human_proxy(subpath: str, request: Request):
+    """Proxy allowlisted `hu.ma.n` Body policy/approval/status APIs for the Dashboard."""
+    clean_sub = subpath.strip("/")
+    if not clean_sub or ".." in clean_sub.split("/") or not any(
+        clean_sub == p or clean_sub.startswith(p + "/") for p in _HUMAN_ALLOWED_PREFIXES
+    ):
+        return JSONResponse(status_code=400, content={"error": "Disallowed hu.ma.n subpath."})
+
+    client = human_adapter._build_client()
+    if client is None:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "hu.ma.n Body is not running or HUMAN_BODY_URL is not configured."},
+        )
+
+    qs = f"?{request.url.query}" if request.url.query else ""
+    body_json = None
+    if request.method in ("POST", "PUT"):
+        try:
+            raw_bytes = await request.body()
+            body_json = json.loads(raw_bytes) if raw_bytes else {}
+        except (ValueError, UnicodeDecodeError):
+            return JSONResponse(status_code=400, content={"error": "Invalid JSON body."})
+
+    try:
+        async with client:
+            if body_json is not None:
+                resp = await client.request(request.method, f"/{clean_sub}{qs}", json=body_json, timeout=10.0)
+            else:
+                resp = await client.request(request.method, f"/{clean_sub}{qs}", timeout=10.0)
+            ctype = resp.headers.get("content-type", "application/json")
+            if "application/json" in ctype:
+                return JSONResponse(status_code=resp.status_code, content=resp.json())
+            return JSONResponse(status_code=resp.status_code, content={"text": resp.text})
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(status_code=503, content={"error": f"hu.ma.n Body unreachable: {exc}"})

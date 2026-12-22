@@ -1,17 +1,19 @@
-import { BookOpen, Cpu, Hammer, Sliders } from 'lucide-react'
+import { BookOpen, Cpu, Hammer, ShieldCheck, Sliders } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { cortexApi } from './api/client'
 import { BuildCenter } from './components/BuildCenter'
 import { KnowledgeBase } from './components/KnowledgeBase'
+import { PermissionsBoard } from './components/PermissionsBoard'
 import { RoutingMatrix } from './components/RoutingMatrix'
 import { SettingsHardware } from './components/SettingsHardware'
 import { StatusBar } from './components/StatusBar'
 import type { NodeStatusResponse } from './types/cortex'
 
-type TabId = 'routing' | 'builds' | 'kb' | 'settings'
+type TabId = 'routing' | 'permissions' | 'builds' | 'kb' | 'settings'
 
 const TABS: Array<{ id: TabId; label: string; shortLabel: string; icon: typeof Cpu }> = [
   { id: 'routing', label: 'Routing & Paid Models', shortLabel: 'Routing', icon: Cpu },
+  { id: 'permissions', label: 'Permissions & Body', shortLabel: 'Permissions', icon: ShieldCheck },
   { id: 'builds', label: 'Builds & Checkpoints', shortLabel: 'Builds', icon: Hammer },
   { id: 'kb', label: 'Knowledge Base', shortLabel: 'KB', icon: BookOpen },
   { id: 'settings', label: 'Settings & Hardware', shortLabel: 'Settings', icon: Sliders },
@@ -20,6 +22,7 @@ const TABS: Array<{ id: TabId; label: string; shortLabel: string; icon: typeof C
 export default function App() {
   const [tab, setTab] = useState<TabId>('routing')
   const [status, setStatus] = useState<NodeStatusResponse | null>(null)
+  const [pendingApprovals, setPendingApprovals] = useState<number>(0)
   const [toast, setToast] = useState<string | null>(null)
 
   const showToast = useCallback((msg: string) => {
@@ -32,6 +35,12 @@ export default function App() {
       setStatus(await cortexApi.getStatus())
     } catch {
       setStatus({ node: 'router', desktop_status: 'offline', desktop_online: false, busy: false })
+    }
+    try {
+      const apr = await cortexApi.listHumanApprovals('pending')
+      setPendingApprovals((apr.approvals ?? []).length)
+    } catch {
+      // hu.ma.n may not be running in standalone br.ai.n mode
     }
   }, [])
 
@@ -60,11 +69,19 @@ export default function App() {
               <Icon className="h-4 w-4 shrink-0" />
               <span className="truncate sm:hidden">{shortLabel}</span>
               <span className="hidden sm:inline">{label}</span>
+              {id === 'permissions' && pendingApprovals > 0 && (
+                <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                  {pendingApprovals}
+                </span>
+              )}
             </button>
           ))}
         </nav>
 
         {tab === 'routing' && <RoutingMatrix onToast={showToast} />}
+        {tab === 'permissions' && (
+          <PermissionsBoard onToast={showToast} onPendingCountChange={setPendingApprovals} />
+        )}
         {tab === 'builds' && <BuildCenter onToast={showToast} />}
         {tab === 'kb' && <KnowledgeBase onToast={showToast} />}
         {tab === 'settings' && <SettingsHardware onToast={showToast} />}
