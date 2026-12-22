@@ -357,12 +357,36 @@ async def test_kb_ingest_blocks_null_byte_symlink_escape_and_ipv6_mapped_ssrf():
     print("test_kb_ingest_blocks_null_byte_symlink_escape_and_ipv6_mapped_ssrf passed!")
 
 
+def test_adopt_workspace_blocks_home_and_credential_dirs():
+    import tempfile
+    from pathlib import Path
+
+    from cortex.cerebellum.projects import adopt_workspace_project
+
+    try:
+        adopt_workspace_project(Path.home())
+        raise AssertionError("Expected PermissionError adopting user home directory")
+    except PermissionError:
+        pass
+
+    with tempfile.TemporaryDirectory() as td:
+        ssh_dir = Path(td) / ".ssh"
+        ssh_dir.mkdir()
+        try:
+            adopt_workspace_project(ssh_dir, projects_dir=Path(td) / "projects")
+            raise AssertionError("Expected PermissionError adopting .ssh directory")
+        except PermissionError:
+            pass
+    print("test_adopt_workspace_blocks_home_and_credential_dirs passed!")
+
+
 async def main():
     test_multimodal_extract_text()
     test_symlink_confinement_in_execute_tool()
     test_git_clone_rejects_option_injection()
     test_ssrf_guard_blocks_internal_targets()
     test_embedded_inline_secrets_blocked()
+    test_adopt_workspace_blocks_home_and_credential_dirs()
     await test_build_subprocess_strips_secrets_and_blocks_git_escape()
     await test_kb_ingest_blocks_null_byte_symlink_escape_and_ipv6_mapped_ssrf()
     await test_non_streaming_user_request_not_hijacked_when_warm()

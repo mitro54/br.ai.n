@@ -115,6 +115,10 @@ def adopt_workspace_project(
     posix = target.as_posix()
     if posix in _BLOCKED_ADOPT_PREFIXES or any(posix.startswith(p + "/") for p in _BLOCKED_ADOPT_PREFIXES if p != "/"):
         raise PermissionError(f"Refused to adopt protected system directory: {target}")
+    if target == Path.home().resolve():
+        raise PermissionError(f"Refused to adopt entire user home directory: {target}")
+    if any(part in (".ssh", ".gnupg", ".aws", ".kube") for part in target.parts):
+        raise PermissionError(f"Refused to adopt sensitive credentials directory: {target}")
 
     proj_name = sanitize_project_name(name or target.name)
     st = load_project_state(target)
