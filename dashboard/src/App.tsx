@@ -56,11 +56,13 @@ export default function App() {
 
       <main className="mx-auto max-w-7xl px-3 py-4 sm:px-5 sm:py-6">
         <nav className="mb-5 grid grid-cols-2 gap-1.5 border-b border-slate-800/80 pb-3 sm:mb-6 sm:flex sm:flex-wrap sm:gap-2">
-          {TABS.map(({ id, label, shortLabel, icon: Icon }) => (
+          {TABS.map(({ id, label, shortLabel, icon: Icon }, idx) => (
             <button
               key={id}
               onClick={() => setTab(id)}
               className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition sm:min-h-0 sm:justify-start sm:gap-2 sm:px-3.5 ${
+                idx === TABS.length - 1 && TABS.length % 2 === 1 ? 'col-span-2 sm:col-span-1' : ''
+              } ${
                 tab === id
                   ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/40'
                   : 'bg-slate-900/40 text-slate-400 hover:bg-slate-900 hover:text-slate-200 sm:bg-transparent'

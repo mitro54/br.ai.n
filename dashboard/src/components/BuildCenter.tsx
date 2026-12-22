@@ -601,7 +601,7 @@ export function BuildCenter({ onToast }: Props) {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
         >
-          <div className="w-full max-w-lg space-y-4 rounded-xl border border-violet-500/40 bg-slate-900 p-5 shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-xl border border-violet-500/40 bg-slate-900 p-5 shadow-2xl">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
               <Rocket className="h-4 w-4 text-violet-400" />
               Export &ldquo;{selected.project_name}&rdquo; Out of Sandbox Staging?
