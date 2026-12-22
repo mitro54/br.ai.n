@@ -402,6 +402,8 @@ class HumanOrganAdapter:
                         },
                         timeout=4.0,
                     )
+        if self._asgi_app is not None:
+            return  # Never push real Telegram network alerts from in-process ASGI test adapters
         with contextlib.suppress(Exception):
             from cortex.nerves.telegram_bot import send_telegram_notification
             from cortex.prefrontal.secrets import resolve_secret
