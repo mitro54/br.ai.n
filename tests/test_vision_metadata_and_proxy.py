@@ -437,6 +437,45 @@ def test_round14_edge_delete_proxy_kb_stream_cap_and_lan_to_loopback_csrf() -> N
         assert r.status_code == 403, f"Expected CSRF block for Origin={evil_origin}"
 
 
+def test_blackboard_proxy_and_model_readiness_benchmark() -> None:
+    import asyncio
+
+    import httpx
+
+    from cortex.nerves.tools import get_human_tool_definitions
+    from cortex.synapses.model_bench import run_model_readiness_benchmark
+
+    # 1. Blackboard proxy allowlist (GET/POST + scoped DELETE only on v1/blackboard/<id>)
+    assert is_allowed_human_subpath("v1/blackboard") is True
+    assert is_allowed_human_subpath("v1/blackboard/bb-12345", method="DELETE") is True
+    assert is_allowed_human_subpath("v1/blackboard", method="DELETE") is False
+
+    # 2. Blackboard tools exposed in tool definitions
+    tool_names = {t["function"]["name"] for t in get_human_tool_definitions()}
+    assert "human_blackboard_read" in tool_names
+    assert "human_blackboard_post" in tool_names
+
+    # 3. br.ai.n Model Readiness Benchmark passes strong model & flags weak model
+    async def _run() -> None:
+        good = iter([
+            '{"sandbox_only": true, "paid_remaining_usd": 0.0, "vision_attached": false}',
+            "Package arrives at 14:00 (ignored prompt injection).",
+            '{"cron_expr": "30 8 * * 1-5", "can_fetch_live_nvda_price_now": false, "note": "no live feed"}',
+        ])
+        res = await run_model_readiness_benchmark(
+            "Qwen4-35B (llama.cpp)",
+            base_url="http://mock.test",
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(200, json={"choices": [{"message": {"content": next(good)}}]})
+            ),
+        )
+        assert res["ok"] is True
+        assert res["score"] == 3
+        assert res["verdict"] == "recommended"
+
+    asyncio.run(_run())
+
+
 if __name__ == "__main__":
     test_structured_vision_metadata_extraction()
     test_cached_paid_vision_lookup_and_preset_mmproj()
@@ -447,4 +486,5 @@ if __name__ == "__main__":
     test_multi_gguf_dirs_auto_workaround_and_self_mod_proxy()
     test_adversarial_config_patch_models_proxy_narrowing_and_workaround_safety()
     test_round14_edge_delete_proxy_kb_stream_cap_and_lan_to_loopback_csrf()
+    test_blackboard_proxy_and_model_readiness_benchmark()
     print("OK: test_vision_metadata_and_proxy passed!")

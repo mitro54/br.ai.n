@@ -22,19 +22,34 @@ export function SkillsReflectionPanel({ onToast, refreshSignal }: Props) {
   const [report, setReport] = useState<ReflectionReport | null>(null)
   const [runningReflection, setRunningReflection] = useState(false)
   const [bodyOffline, setBodyOffline] = useState<string | null>(null)
+  const [blackboard, setBlackboard] = useState<
+    Array<{
+      entry_id: string
+      author_organ: string
+      kind: string
+      topic: string
+      content: string
+      tainted: boolean
+      created_at: number
+    }>
+  >([])
+  const [bbDraft, setBbDraft] = useState('')
+  const [bbTopic, setBbTopic] = useState('general')
 
   const load = useCallback(
     async (includeArch = showArchived) => {
       try {
-        const [skRes, refRes, resCfg] = await Promise.all([
+        const [skRes, refRes, resCfg, bbRes] = await Promise.all([
           cortexApi.listSkills(includeArch),
           cortexApi.getReflectionConfig(),
           cortexApi.getResilienceConfig().catch(() => null),
+          cortexApi.listBlackboard(20).catch(() => null),
         ])
         setBodyOffline(null)
         setSkills(skRes.skills ?? [])
         setReflectionCfg(refRes)
         if (resCfg) setResilienceCfg(resCfg)
+        if (bbRes) setBlackboard(bbRes.entries ?? [])
         if (refRes.last_report) setReport(refRes.last_report)
       } catch (e) {
         setBodyOffline((e as Error).message)
@@ -294,6 +309,90 @@ export function SkillsReflectionPanel({ onToast, refreshSignal }: Props) {
             </div>
           ))}
         </div>
+      </section>
+
+      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 lg:col-span-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-white">
+              Shared Cross-Organ Blackboard <span className="text-xs font-normal text-slate-400">({blackboard.length})</span>
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              Scrubbed, TTL-bounded thought &amp; observation board shared across br.ai.n, vi.si.on, h.an.ds, vo.ic.e, and he.ar.t.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <input
+              value={bbTopic}
+              onChange={(e) => setBbTopic(e.target.value)}
+              placeholder="topic"
+              className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-white"
+            />
+            <input
+              value={bbDraft}
+              onChange={(e) => setBbDraft(e.target.value)}
+              placeholder="Post a situational note..."
+              className="w-56 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                if (!bbDraft.trim()) return
+                try {
+                  await cortexApi.postBlackboard({
+                    author_organ: 'owner-dashboard',
+                    kind: 'observation',
+                    topic: bbTopic.trim() || 'general',
+                    content: bbDraft.trim(),
+                  })
+                  setBbDraft('')
+                  onToast('Posted to Shared Blackboard')
+                  void load(showArchived)
+                } catch (e) {
+                  onToast(`Blackboard error: ${(e as Error).message}`)
+                }
+              }}
+              className="rounded bg-cyan-600 px-3 py-1 text-xs font-medium text-white hover:bg-cyan-500"
+            >
+              Post
+            </button>
+          </div>
+        </div>
+        {blackboard.length === 0 ? (
+          <p className="text-xs text-slate-500">No active cross-organ blackboard notes right now.</p>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {blackboard.map((b) => (
+              <div key={b.entry_id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[10px] text-cyan-300">{b.author_organ}</span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">{b.kind}</span>
+                    <span className="font-mono text-[10px] text-slate-500">#{b.topic}</span>
+                    {b.tainted && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">tainted</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await cortexApi.deleteBlackboardEntry(b.entry_id)
+                        void load(showArchived)
+                      } catch (e) {
+                        onToast(`Delete error: ${(e as Error).message}`)
+                      }
+                    }}
+                    className="text-slate-500 hover:text-rose-400"
+                  >
+                    ×
+                  </button>
+                </div>
+                <p className="mt-1.5 break-words text-slate-200">{b.content}</p>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   )

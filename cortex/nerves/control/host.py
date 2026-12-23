@@ -207,6 +207,27 @@ async def control_hardware_scan():
     return JSONResponse(content=report)
 
 
+@router.post("/models/benchmark")
+async def control_benchmark_model(request: Request):
+    """Run a fast 3-check isolated readiness benchmark on any selected local or paid model."""
+    from cortex.synapses.model_bench import run_model_readiness_benchmark
+
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "Expected JSON object."})
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid JSON body."})
+
+    model = str(body.get("model") or "").strip()
+    if not model:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Field 'model' is required."})
+    cfg = get_config()
+    local_base = f"http://127.0.0.1:{cfg.node.port}"
+    res = await run_model_readiness_benchmark(model, base_url=local_base, timeout_s=90.0)
+    return JSONResponse(status_code=200 if res.get("ok") else 502, content=res)
+
+
 @router.post("/host/vram/free")
 async def control_host_free_vram():
     """Immediately unload all active local LLM models and release ComfyUI GPU cache."""

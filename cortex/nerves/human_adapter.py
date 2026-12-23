@@ -482,6 +482,56 @@ class HumanOrganAdapter:
                     )
                 )
 
+    async def read_blackboard(self, *, limit: int = 15, topic: str | None = None) -> dict[str, Any]:
+        """Read recent scrubbed cross-organ thoughts/observations from `hu.ma.n`'s Shared Blackboard."""
+        client = self._build_client()
+        if client is None:
+            return {"count": 0, "tainted": False, "entries": [], "error": "hu.ma.n Body not reachable"}
+        params: dict[str, Any] = {"limit": max(1, min(int(limit), 128))}
+        if topic:
+            params["topic"] = topic.strip()
+        try:
+            async with client:
+                resp = await client.get("/v1/blackboard", params=params, timeout=5.0)
+                if resp.status_code == 200:
+                    return resp.json()
+        except (httpx.HTTPError, OSError, ValueError):
+            pass
+        return {"count": 0, "tainted": False, "entries": [], "error": "blackboard_unavailable"}
+
+    async def post_blackboard(
+        self,
+        *,
+        content: str,
+        kind: str = "thought",
+        topic: str = "general",
+        tainted: bool = False,
+        ttl_s: float = 1800.0,
+    ) -> dict[str, Any]:
+        """Post a scrubbed structured thought/plan/observation onto `hu.ma.n`'s Shared Blackboard."""
+        client = self._build_client()
+        if client is None:
+            return {"ok": False, "error": "hu.ma.n Body not reachable"}
+        try:
+            async with client:
+                resp = await client.post(
+                    "/v1/blackboard",
+                    json={
+                        "author_organ": self._organ_id(),
+                        "kind": kind,
+                        "topic": topic,
+                        "content": content,
+                        "tainted": tainted,
+                        "ttl_s": ttl_s,
+                    },
+                    timeout=5.0,
+                )
+                if resp.status_code == 200:
+                    return resp.json()
+                return {"ok": False, "error": resp.text[:200]}
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+
     async def get_capability_workaround(self, capability: str) -> dict[str, Any] | None:
         """Query `hu.ma.n` Homeostasis for resilient fallback/install/impossible guidance on a failing capability."""
         client = self._build_client()
@@ -601,6 +651,7 @@ HUMAN_PROXY_ALLOWED_PREFIXES: tuple[str, ...] = (
     "v1/forge/skills",
     "v1/forge/compile",
     "v1/connectors",
+    "v1/blackboard",
     "v1/self-mod/config",
     "v1/self-mod/checkpoint",
     "v1/self-mod/reset-loop-guard",
@@ -622,8 +673,13 @@ def is_allowed_human_subpath(subpath: str, *, method: str = "GET") -> bool:
         return False
     verb = (method or "GET").upper()
     if verb == "DELETE":
-        # DELETE is strictly confined to removing a named MCP connector (`v1/connectors/<name>`)
-        return len(parts) == 3 and parts[0] == "v1" and parts[1] == "connectors" and bool(parts[2])
+        # DELETE is strictly confined to removing a named MCP connector or a single Blackboard entry
+        return (
+            len(parts) == 3
+            and parts[0] == "v1"
+            and parts[1] in ("connectors", "blackboard")
+            and bool(parts[2])
+        )
     return any(clean_sub == p or clean_sub.startswith(p + "/") for p in HUMAN_PROXY_ALLOWED_PREFIXES)
 
 

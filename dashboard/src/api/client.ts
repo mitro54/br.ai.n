@@ -289,6 +289,49 @@ export const cortexApi = {
   resetLoopGuard: () =>
     apiJson<{ ok: boolean }>('/api/v1/control/human/v1/self-mod/reset-loop-guard', { method: 'POST' }),
 
+  // Fast isolated Model Readiness Benchmark (local llama.cpp, Ollama, or Paid)
+  benchmarkModel: (model: string) =>
+    apiJson<{
+      ok: boolean
+      model?: string
+      score?: number
+      max_score?: number
+      verdict?: 'recommended' | 'caution' | 'not_recommended'
+      summary?: string
+      total_elapsed_s?: number
+      avg_tok_per_s?: number
+      checks?: Array<{ id: string; name: string; passed: boolean; elapsed_s: number; detail: string }>
+      error?: string
+    }>('/api/v1/control/models/benchmark', {
+      method: 'POST',
+      body: JSON.stringify({ model }),
+    }),
+
+  // Shared Cross-Organ Blackboard ("Thought Board")
+  listBlackboard: (limit = 25) =>
+    apiJson<{
+      count: number
+      tainted: boolean
+      entries: Array<{
+        entry_id: string
+        author_organ: string
+        kind: string
+        topic: string
+        content: string
+        tainted: boolean
+        created_at: number
+      }>
+    }>(`/api/v1/control/human/v1/blackboard?limit=${limit}`),
+  postBlackboard: (payload: { author_organ?: string; kind?: string; topic?: string; content: string }) =>
+    apiJson<{ ok: boolean }>('/api/v1/control/human/v1/blackboard', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteBlackboardEntry: (entryId: string) =>
+    apiJson<{ ok: boolean }>(`/api/v1/control/human/v1/blackboard/${encodeURIComponent(entryId)}`, {
+      method: 'DELETE',
+    }),
+
   // Convenience typed helper for he.ar.t jobs
   listHeartJobs: () =>
     apiJson<{ ok: boolean; output?: { ok: boolean; jobs?: HeartJobItem[]; count?: number }; error?: string }>(

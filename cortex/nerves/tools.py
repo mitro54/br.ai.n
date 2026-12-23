@@ -155,6 +155,36 @@ def get_human_tool_definitions() -> list[dict]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "human_blackboard_read",
+                "description": "Read recent scrubbed cross-organ thoughts, plans, and observations from hu.ma.n's Shared Blackboard.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {"type": "integer"},
+                        "topic": {"type": "string"},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "human_blackboard_post",
+                "description": "Post a concise, secret-free situational thought, plan, or handoff note onto hu.ma.n's Shared Blackboard for other organs and the Dashboard.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "content": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["observation", "thought", "plan", "alert", "handoff"]},
+                        "topic": {"type": "string"},
+                    },
+                    "required": ["content"],
+                },
+            },
+        },
     ]
 
 
@@ -411,6 +441,24 @@ async def execute_tool_async(name: str, args: dict, project_dir: str) -> str:
         if not mid:
             return "Error: memory_forget requires 'memory_id'."
         return json.dumps({"ok": memory_store.forget(mid), "memory_id": mid})
+
+    if name == "human_blackboard_read":
+        res = await human_adapter.read_blackboard(
+            limit=int(args.get("limit") or 15),
+            topic=str(args.get("topic") or "").strip() or None,
+        )
+        return json.dumps(res, ensure_ascii=False)[:6000]
+
+    if name == "human_blackboard_post":
+        content = str(args.get("content") or "").strip()
+        if not content:
+            return "Error: human_blackboard_post requires non-empty 'content'."
+        res = await human_adapter.post_blackboard(
+            content=content,
+            kind=str(args.get("kind") or "thought").strip(),
+            topic=str(args.get("topic") or "general").strip() or "general",
+        )
+        return json.dumps(res, ensure_ascii=False)
 
     return execute_tool(name, args, project_dir)
 

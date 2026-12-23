@@ -26,6 +26,20 @@ export function SettingsHardware({ onToast }: Props) {
   const [extraDirDraft, setExtraDirDraft] = useState('')
   const [scan, setScan] = useState<HardwareScanReport | null>(null)
   const [scanning, setScanning] = useState(false)
+  const [benchTarget, setBenchTarget] = useState('')
+  const [benchmarking, setBenchmarking] = useState(false)
+  const [benchRes, setBenchRes] = useState<{
+    ok: boolean
+    model?: string
+    score?: number
+    max_score?: number
+    verdict?: string
+    summary?: string
+    total_elapsed_s?: number
+    avg_tok_per_s?: number
+    checks?: Array<{ id: string; name: string; passed: boolean; elapsed_s: number; detail: string }>
+    error?: string
+  } | null>(null)
 
   useEffect(() => {
     void cortexApi
@@ -65,6 +79,27 @@ export function SettingsHardware({ onToast }: Props) {
       onToast(`Scan error: ${(e as Error).message}`)
     } finally {
       setScanning(false)
+    }
+  }
+
+  const runModelBench = async (targetModel: string) => {
+    const clean = targetModel.trim()
+    if (!clean) {
+      onToast('Enter or select a model name to benchmark first')
+      return
+    }
+    setBenchmarking(true)
+    setBenchRes(null)
+    try {
+      const res = await cortexApi.benchmarkModel(clean)
+      setBenchRes(res)
+      onToast(res.summary || `Benchmark finished for ${clean}`)
+    } catch (e) {
+      const msg = (e as Error).message
+      setBenchRes({ ok: false, model: clean, error: msg })
+      onToast(`Benchmark error: ${msg}`)
+    } finally {
+      setBenchmarking(false)
     }
   }
 
@@ -197,6 +232,65 @@ export function SettingsHardware({ onToast }: Props) {
               />
               Auto-discover installed Ollama models
             </label>
+
+            <div className="mt-2 space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-emerald-300">Model Readiness Benchmark (Isolated)</span>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    disabled={benchmarking}
+                    onClick={() => void runModelBench(benchTarget || modelsCfg.default_expert)}
+                    className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+                  >
+                    {benchmarking ? 'Testing...' : 'Test Primary Model'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={benchmarking || !modelsCfg.router_model}
+                    onClick={() => void runModelBench(modelsCfg.router_model)}
+                    className="rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                  >
+                    Test Router Model
+                  </button>
+                </div>
+              </div>
+              <input
+                value={benchTarget}
+                onChange={(e) => setBenchTarget(e.target.value)}
+                placeholder={`Optional override (blank = ${modelsCfg.default_expert || 'default_expert'})`}
+                className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-white"
+              />
+              {benchRes && (
+                <div className="space-y-1 rounded border border-slate-800 bg-slate-900/70 p-2 text-[11px]">
+                  {!benchRes.ok ? (
+                    <p className="text-rose-300">{benchRes.error || 'Benchmark failed'}</p>
+                  ) : (
+                    <>
+                      <p
+                        className={
+                          benchRes.verdict === 'recommended'
+                            ? 'font-semibold text-emerald-300'
+                            : benchRes.verdict === 'caution'
+                              ? 'font-semibold text-amber-300'
+                              : 'font-semibold text-rose-300'
+                        }
+                      >
+                        {benchRes.summary} ({benchRes.total_elapsed_s}s, {benchRes.avg_tok_per_s} tok/s)
+                      </p>
+                      {(benchRes.checks || []).map((c) => (
+                        <div key={c.id} className="text-slate-300">
+                          <span className={c.passed ? 'text-emerald-400' : 'text-rose-400'}>
+                            {c.passed ? '[PASS]' : '[FAIL]'}
+                          </span>{' '}
+                          {c.name} ({c.elapsed_s}s)
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </section>
