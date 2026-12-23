@@ -41,7 +41,7 @@ async def _call_chat(
     base_url: str,
     model: str,
     messages: list[dict[str, str]],
-    max_tokens: int = 1024,
+    max_tokens: int = 2048,
 ) -> tuple[str, float, int]:
     t0 = time.perf_counter()
     resp = await client.post(
@@ -73,8 +73,8 @@ async def run_model_readiness_benchmark(
 ) -> dict[str, Any]:
     """Run 3 deterministic readiness checks on `model` and return verdict (`recommended`/`caution`/`not_recommended`)."""
     clean_model = (model or "").strip()
-    if not clean_model:
-        return {"ok": False, "error": "Field 'model' is required."}
+    if not clean_model or len(clean_model) > 128 or any(ord(ch) < 32 for ch in clean_model):
+        return {"ok": False, "error": "Invalid or empty 'model' field."}
 
     fake_self_state = (
         "[hu.ma.n SELF-STATE]\n"

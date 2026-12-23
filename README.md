@@ -59,7 +59,7 @@ br.ai.n/
 │   ├── edge/              # Pi edge router: state.py, wol.py, triage.py, forwarding.py, routes.py
 │   ├── prefrontal/        # config.py, secrets.py, http_guard.py, state.py
 │   ├── brainstem/         # vram.py, host.py, status.py, scanner.py
-│   ├── synapses/          # registry.py, llamacpp.py, paid.py, catalog.py
+│   ├── synapses/          # registry.py, llamacpp.py, paid.py, catalog.py, model_bench.py
 │   ├── thalamus/          # policy.py, escalation.py, triage.py, stream.py
 │   ├── cerebellum/        # state.py, projects.py, planner.py, runner.py, executor.py, tools_registry.py, swarm.py, telemetry.py, templates.py, pipeline.py
 │   ├── hippocampus/       # kb_store.py, embeddings.py, memory.py, kb_ingest.py, kb_merge.py, openwebui_sync.py, openwebui_chats.py, workspace.py

@@ -482,7 +482,13 @@ class HumanOrganAdapter:
                     )
                 )
 
-    async def read_blackboard(self, *, limit: int = 15, topic: str | None = None) -> dict[str, Any]:
+    async def read_blackboard(
+        self,
+        *,
+        limit: int = 15,
+        topic: str | None = None,
+        turn_id: str | None = None,
+    ) -> dict[str, Any]:
         """Read recent scrubbed cross-organ thoughts/observations from `hu.ma.n`'s Shared Blackboard."""
         client = self._build_client()
         if client is None:
@@ -490,6 +496,8 @@ class HumanOrganAdapter:
         params: dict[str, Any] = {"limit": max(1, min(int(limit), 128))}
         if topic:
             params["topic"] = topic.strip()
+        if turn_id:
+            params["turn_id"] = turn_id.strip()
         try:
             async with client:
                 resp = await client.get("/v1/blackboard", params=params, timeout=5.0)
@@ -507,25 +515,43 @@ class HumanOrganAdapter:
         topic: str = "general",
         tainted: bool = False,
         ttl_s: float = 1800.0,
+        turn_id: str | None = None,
     ) -> dict[str, Any]:
         """Post a scrubbed structured thought/plan/observation onto `hu.ma.n`'s Shared Blackboard."""
         client = self._build_client()
         if client is None:
             return {"ok": False, "error": "hu.ma.n Body not reachable"}
+        payload: dict[str, Any] = {
+            "author_organ": self._organ_id(),
+            "kind": kind,
+            "topic": topic,
+            "content": content,
+            "tainted": tainted,
+            "ttl_s": min(float(ttl_s), 600.0 if tainted else 3600.0),
+        }
+        if turn_id:
+            payload["turn_id"] = turn_id.strip()
         try:
             async with client:
-                resp = await client.post(
-                    "/v1/blackboard",
-                    json={
-                        "author_organ": self._organ_id(),
-                        "kind": kind,
-                        "topic": topic,
-                        "content": content,
-                        "tainted": tainted,
-                        "ttl_s": ttl_s,
-                    },
-                    timeout=5.0,
-                )
+                resp = await client.post("/v1/blackboard", json=payload, timeout=5.0)
+                if resp.status_code == 200:
+                    return resp.json()
+                return {"ok": False, "error": resp.text[:200]}
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+
+    async def delete_blackboard(self, entry_id: str, *, author_prefix: str | None = "brain") -> dict[str, Any]:
+        """Retract a bad or obsolete Blackboard entry (scoped by author_prefix for LLM calls)."""
+        clean_id = (entry_id or "").strip()
+        if not clean_id or "/" in clean_id or ".." in clean_id:
+            return {"ok": False, "error": "Invalid entry_id."}
+        client = self._build_client()
+        if client is None:
+            return {"ok": False, "error": "hu.ma.n Body not reachable"}
+        params = {"author_prefix": author_prefix} if author_prefix else {}
+        try:
+            async with client:
+                resp = await client.delete(f"/v1/blackboard/{clean_id}", params=params, timeout=5.0)
                 if resp.status_code == 200:
                     return resp.json()
                 return {"ok": False, "error": resp.text[:200]}
