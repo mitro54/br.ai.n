@@ -301,10 +301,23 @@ export const cortexApi = {
       total_elapsed_s?: number
       avg_tok_per_s?: number
       checks?: Array<{ id: string; name: string; passed: boolean; elapsed_s: number; detail: string }>
+      reference_baselines?: Array<{ model: string; size: string; speed: string; suite_score: string; role: string }>
       error?: string
     }>('/api/v1/control/models/benchmark', {
       method: 'POST',
       body: JSON.stringify({ model }),
+    }),
+
+  // GUI Organ Enable/Disable toggles (persisted to hu.ma.n human.toml enabled_parts)
+  getEnabledOrgans: () =>
+    apiJson<{
+      enabled_parts: string[]
+      organs: Array<{ key: string; repo: string; description: string; enabled: boolean; attached: boolean }>
+    }>('/api/v1/control/human/v1/organs/enabled'),
+  setEnabledOrgans: (enabled_parts: string[]) =>
+    apiJson<{ ok: boolean; enabled_parts: string[]; persisted: boolean }>('/api/v1/control/human/v1/organs/enabled', {
+      method: 'POST',
+      body: JSON.stringify({ enabled_parts }),
     }),
 
   // Shared Cross-Organ Blackboard ("Thought Board")

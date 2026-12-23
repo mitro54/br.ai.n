@@ -35,21 +35,26 @@ export function SkillsReflectionPanel({ onToast, refreshSignal }: Props) {
   >([])
   const [bbDraft, setBbDraft] = useState('')
   const [bbTopic, setBbTopic] = useState('general')
+  const [enabledOrgans, setEnabledOrgans] = useState<
+    Array<{ key: string; repo: string; description: string; enabled: boolean; attached: boolean }>
+  >([])
 
   const load = useCallback(
     async (includeArch = showArchived) => {
       try {
-        const [skRes, refRes, resCfg, bbRes] = await Promise.all([
+        const [skRes, refRes, resCfg, bbRes, orgRes] = await Promise.all([
           cortexApi.listSkills(includeArch),
           cortexApi.getReflectionConfig(),
           cortexApi.getResilienceConfig().catch(() => null),
           cortexApi.listBlackboard(20).catch(() => null),
+          cortexApi.getEnabledOrgans().catch(() => null),
         ])
         setBodyOffline(null)
         setSkills(skRes.skills ?? [])
         setReflectionCfg(refRes)
         if (resCfg) setResilienceCfg(resCfg)
         if (bbRes) setBlackboard(bbRes.entries ?? [])
+        if (orgRes) setEnabledOrgans(orgRes.organs ?? [])
         if (refRes.last_report) setReport(refRes.last_report)
       } catch (e) {
         setBodyOffline((e as Error).message)
@@ -64,6 +69,60 @@ export function SkillsReflectionPanel({ onToast, refreshSignal }: Props) {
 
   return (
     <div className="grid gap-4 lg:grid-cols-3">
+      {enabledOrgans.length > 0 && (
+        <section className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-4 lg:col-span-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Enabled Body Parts (Startup Stack)</h2>
+              <p className="text-[11px] text-slate-400">
+                Toggle which organs launch automatically with <code>./start.sh</code> / <code>uv run human start</code> (persisted to <code>human.toml</code>).
+              </p>
+            </div>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+            {enabledOrgans.map((org) => (
+              <div
+                key={org.key}
+                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`h-2 w-2 rounded-full ${org.attached ? 'bg-emerald-400' : 'bg-slate-600'}`}
+                      title={org.attached ? 'Currently attached' : 'Not currently running'}
+                    />
+                    <span className="truncate font-mono text-xs font-semibold text-white">{org.repo}</span>
+                  </div>
+                  <p className="truncate text-[10px] text-slate-400">{org.attached ? 'online' : 'offline'}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextParts = enabledOrgans
+                      .map((item) => (item.key === org.key ? { ...item, enabled: !item.enabled } : item))
+                      .filter((item) => item.enabled)
+                      .map((item) => item.key)
+                    try {
+                      await cortexApi.setEnabledOrgans(nextParts)
+                      onToast(`${org.repo} ${org.enabled ? 'disabled' : 'enabled'} for startup`)
+                      void load(showArchived)
+                    } catch (e) {
+                      onToast(`Toggle failed: ${(e as Error).message}`)
+                    }
+                  }}
+                  className={`shrink-0 rounded px-2 py-1 text-[11px] font-medium ${
+                    org.enabled
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                      : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+                  }`}
+                >
+                  {org.enabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
           <Sparkles className="h-4 w-4 text-purple-400" /> Idle Reflection ("Sleep Mode")

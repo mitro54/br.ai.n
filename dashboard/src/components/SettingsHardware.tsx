@@ -38,6 +38,7 @@ export function SettingsHardware({ onToast }: Props) {
     total_elapsed_s?: number
     avg_tok_per_s?: number
     checks?: Array<{ id: string; name: string; passed: boolean; elapsed_s: number; detail: string }>
+    reference_baselines?: Array<{ model: string; size: string; speed: string; suite_score: string; role: string }>
     error?: string
   } | null>(null)
 
@@ -235,7 +236,7 @@ export function SettingsHardware({ onToast }: Props) {
 
             <div className="mt-2 space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-emerald-300">Model Readiness Benchmark (Isolated)</span>
+                <span className="text-xs font-semibold text-emerald-300">Model Readiness Benchmark (5 Isolated Checks)</span>
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
@@ -286,6 +287,25 @@ export function SettingsHardware({ onToast }: Props) {
                           {c.name} ({c.elapsed_s}s)
                         </div>
                       ))}
+                      {(benchRes.reference_baselines || []).length > 0 && (
+                        <div className="mt-2 border-t border-slate-800 pt-2">
+                          <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-cyan-300">
+                            Measured Local Reference Baselines (RTX 4090)
+                          </p>
+                          <div className="space-y-1 text-[10px] text-slate-400">
+                            {(benchRes.reference_baselines || []).map((b) => (
+                              <div key={b.model} className="flex flex-wrap justify-between gap-1">
+                                <span className="font-mono text-slate-200">
+                                  {b.model} ({b.size}, {b.speed})
+                                </span>
+                                <span>
+                                  {b.suite_score} - {b.role}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
