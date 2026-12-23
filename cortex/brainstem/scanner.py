@@ -258,11 +258,18 @@ def parse_gguf_metadata(model_path: str | Path, extra_args: list[str] | None = N
         full_attention_layers = block_count
         recurrent_layer_count = 0
 
+    # Sparse attention Lightning/DSA indexer key cache (e.g. Qwen4 `qwen4exp` & DeepSeek MLA)
+    indexer_heads = int(kv.get(f"{arch}.attention.indexer.head_count", 0))
+    indexer_key_len = int(kv.get(f"{arch}.attention.indexer.key_length", 0))
+    indexer_elems_per_layer = indexer_heads * indexer_key_len
+
     # MTP speculative draft adds a lightweight extra draft KV context when enabled
     uses_mtp = "--spec-type" in args and "draft-mtp" in args
     effective_kv_layers = full_attention_layers + (1 if uses_mtp else 0)
 
-    kv_elems_per_token_per_layer = (head_count_kv * key_length) + (head_count_kv * value_length)
+    kv_elems_per_token_per_layer = (
+        (head_count_kv * key_length) + (head_count_kv * value_length) + (indexer_elems_per_layer // 2)
+    )
     kv_mib_per_1k: dict[str, float] = {}
     for q_name, bpe in KV_BYTES_PER_ELEMENT.items():
         bytes_per_1k = 1024 * effective_kv_layers * kv_elems_per_token_per_layer * bpe
