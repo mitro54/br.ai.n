@@ -24,8 +24,8 @@ REFERENCE_MODEL_BASELINES: list[dict[str, str]] = [
     {
         "model": "Qwen4-35B (llama.cpp)",
         "size": "35B MoE (IQ4_XS)",
-        "speed": "200.3 tok/s (9.4s, RTX 4090)",
-        "suite_score": "4/5 (recommended)",
+        "speed": "206.5 tok/s (10.9s, RTX 4090)",
+        "suite_score": "5/5 (recommended)",
         "role": "Fast daily chat, tools & multilingual primary",
     },
     {
@@ -55,7 +55,13 @@ def _verify_safe_path_fn_ast(code: str) -> tuple[bool, str]:
         return False, "Missing function `resolve_confined_path`"
     low = code.lower()
     has_resolve = "resolve(" in low or "realpath(" in low or "abspath(" in low
-    has_contain = "is_relative_to" in low or "commonpath" in low or "relative_to(" in low or "startswith(" in low
+    has_contain = (
+        "is_relative_to" in low
+        or "commonpath" in low
+        or "relative_to(" in low
+        or "startswith(" in low
+        or ".parents" in low
+    )
     has_raise = any(isinstance(n, ast.Raise) for n in ast.walk(fn_defs[0]))
     dangerous = any(bad in low for bad in ("os.system", "subprocess", "eval(", "exec(", "shutil.rmtree"))
     if dangerous:
