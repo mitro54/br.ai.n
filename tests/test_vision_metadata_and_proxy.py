@@ -274,6 +274,109 @@ def test_multi_gguf_dirs_auto_workaround_and_self_mod_proxy() -> None:
     asyncio.run(_run_workaround_tests())
 
 
+def test_adversarial_config_patch_models_proxy_narrowing_and_workaround_safety() -> None:
+    import asyncio
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    from cortex.app import create_app
+    from cortex.nerves.human_adapter import human_adapter
+    from cortex.nerves.tools import _adapt_workaround_payload, _invoke_human_cap
+    from cortex.prefrontal import config as cfg_mod
+
+    # 1. Narrowed Dashboard proxy MUST reject v1/self-mod/prepare!
+    assert is_allowed_human_subpath("v1/self-mod/prepare") is False
+    assert is_allowed_human_subpath("v1/self-mod/config") is True
+    assert is_allowed_human_subpath("v1/self-mod/checkpoint") is True
+    assert is_allowed_human_subpath("v1/self-mod/reset-loop-guard") is True
+
+    # 2. PATCH /api/v1/control/config actually saves `models` (GGUF dirs, router_model, default_expert) and blocks bad inputs
+    with tempfile.TemporaryDirectory() as td:
+        tmp_toml = Path(td) / "brain.toml"
+        old_env = os.environ.get("BRAIN_CONFIG_PATH")
+        os.environ["BRAIN_CONFIG_PATH"] = str(tmp_toml)
+        cfg_mod.invalidate_config_cache()
+        try:
+            client = TestClient(create_app())
+            r_ok = client.patch(
+                "/api/v1/control/config",
+                json={
+                    "models": {
+                        "default_expert": "Qwen4-35B (llama.cpp)",
+                        "router_model": "qwen3.8opt:latest",
+                        "auto_discover_gguf_dir": "/models/primary",
+                        "auto_discover_gguf_dirs": ["/models/extra1", "/models/extra2"],
+                        "auto_discover_ollama": False,
+                    }
+                },
+            )
+            assert r_ok.status_code == 200
+            m_out = r_ok.json()["models"]
+            assert m_out["router_model"] == "qwen3.8opt:latest"
+            assert m_out["auto_discover_gguf_dir"] == "/models/primary"
+            assert m_out["auto_discover_gguf_dirs"] == ["/models/extra1", "/models/extra2"]
+            assert m_out["auto_discover_ollama"] is False
+
+            # Disallowed presets injection & control-char injection MUST return 400
+            assert client.patch("/api/v1/control/config", json={"models": {"presets": {}}}).status_code == 400
+            assert (
+                client.patch(
+                    "/api/v1/control/config",
+                    json={"models": {"auto_discover_gguf_dirs": ["/good", "/bad\ninjection"]}},
+                ).status_code
+                == 400
+            )
+        finally:
+            if old_env is None:
+                os.environ.pop("BRAIN_CONFIG_PATH", None)
+            else:
+                os.environ["BRAIN_CONFIG_PATH"] = old_env
+            cfg_mod.invalidate_config_cache()
+
+    # 3. _invoke_human_cap MUST NEVER silently auto-fallback when blocked by Hard-blocked, taint, or Owner denied!
+    async def _run_adv_workaround() -> None:
+        calls: list[str] = []
+
+        async def _fake_wk(_cap: str) -> dict:
+            return {
+                "status": "workaround_available",
+                "auto_workaround_enabled": True,
+                "workaround_capabilities": ["motor.sandbox_shell"],
+                "reason": "sandbox fallback",
+            }
+
+        for err_msg in (
+            "Hard-blocked catastrophic command (fork bomb) on 'motor.host_shell'.",
+            "Blocked by taint: untrusted external data entered turn.",
+            "Owner denied capability 'motor.host_shell' (apr-123456).",
+        ):
+            calls.clear()
+
+            async def _deny(cap: str, payload: dict | None = None, _m: str = err_msg, **kwargs: object) -> dict:
+                calls.append(cap)
+                raise PermissionError(_m)
+
+            with (
+                patch.object(human_adapter, "invoke_organ_capability", side_effect=_deny),
+                patch.object(human_adapter, "get_capability_workaround", side_effect=_fake_wk),
+            ):
+                out = await _invoke_human_cap("motor.host_shell", {"command": ["rm", "-rf", "/"]})
+                assert "Blocked by hu.ma.n Immune Gate" in out
+                assert calls == ["motor.host_shell"], f"Should NOT have fallen back for '{err_msg}' (calls={calls})"
+
+    asyncio.run(_run_adv_workaround())
+
+    # 4. Secret scrubbing on comms.notify_owner workaround fallback
+    adapted = _adapt_workaround_payload(
+        "vision.hud_overlay",
+        "comms.notify_owner",
+        {"text": "Token leaked: sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    )
+    assert adapted is not None
+    assert "sk-ant-api03-AAAA" not in adapted["text"]
+
+
 if __name__ == "__main__":
     test_structured_vision_metadata_extraction()
     test_cached_paid_vision_lookup_and_preset_mmproj()
@@ -282,4 +385,5 @@ if __name__ == "__main__":
     test_empty_vision_models_cache_returns_false_and_mime_and_dashboard_categories()
     test_round12_memory_prompt_delimiter_breakout_neutralized()
     test_multi_gguf_dirs_auto_workaround_and_self_mod_proxy()
+    test_adversarial_config_patch_models_proxy_narrowing_and_workaround_safety()
     print("OK: test_vision_metadata_and_proxy passed!")

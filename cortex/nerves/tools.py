@@ -164,21 +164,49 @@ def _adapt_workaround_payload(
     payload: dict,
 ) -> dict | None:
     """Safely translate payloads between compatible degraded fallback capabilities (never escalates privileges)."""
+    from cortex.prefrontal.secrets import redact_secrets_in_text
+
     if original_cap == "vision.hud_overlay" and fallback_cap in ("audio.speak", "comms.notify_owner"):
         text = str(payload.get("text") or payload.get("title") or "").strip()
         if not text:
             return None
+        if fallback_cap == "comms.notify_owner":
+            text = redact_secrets_in_text(text)
         return {"text": text}
     if original_cap == "audio.speak" and fallback_cap in ("vision.hud_overlay", "comms.notify_owner"):
         text = str(payload.get("text") or "").strip()
         if not text:
             return None
+        if fallback_cap == "comms.notify_owner":
+            text = redact_secrets_in_text(text)
         return {"text": text, "title": "hu.ma.n"} if fallback_cap == "vision.hud_overlay" else {"text": text}
     if original_cap == "motor.host_shell" and fallback_cap == "motor.sandbox_shell":
         cmd = payload.get("command")
         if cmd:
             return {"command": cmd}
     return None
+
+
+def _is_safe_for_auto_workaround(is_perm: bool, err_msg: str) -> bool:
+    """Never bypass catastrophic hard-floor, taint, or owner-denial blocks via automatic fallback."""
+    if not is_perm:
+        return True
+    low = (err_msg or "").lower()
+    if any(
+        marker in low
+        for marker in (
+            "hard-blocked",
+            "taint",
+            "owner denied",
+            "approval_id",
+            "timed out waiting",
+            "policy: blocked",
+            "always_approve",
+            "ask_once",
+        )
+    ):
+        return False
+    return "sandbox_only_mode" in low
 
 
 async def _invoke_human_cap(capability: str, payload: dict, *, turn_id: str | None = None, timeout_s: float = 60.0) -> str:
@@ -195,8 +223,14 @@ async def _invoke_human_cap(capability: str, payload: dict, *, turn_id: str | No
         return json.dumps(res, ensure_ascii=False)[:6000]
     except (PermissionError, RuntimeError) as exc:
         is_perm = isinstance(exc, PermissionError)
+        err_text = str(exc)
         plan = await human_adapter.get_capability_workaround(capability)
-        if isinstance(plan, dict) and plan.get("auto_workaround_enabled") and plan.get("status") == "workaround_available":
+        if (
+            _is_safe_for_auto_workaround(is_perm, err_text)
+            and isinstance(plan, dict)
+            and plan.get("auto_workaround_enabled")
+            and plan.get("status") == "workaround_available"
+        ):
             for cand in plan.get("workaround_capabilities") or []:
                 adapted = _adapt_workaround_payload(capability, str(cand), payload)
                 if adapted is None:
@@ -215,7 +249,7 @@ async def _invoke_human_cap(capability: str, payload: dict, *, turn_id: str | No
                             "workaround_used": {
                                 "from": capability,
                                 "to": str(cand),
-                                "reason": str(plan.get("reason") or str(exc))[:200],
+                                "reason": str(plan.get("reason") or err_text)[:200],
                             },
                         }
                     return json.dumps(fb_res, ensure_ascii=False)[:6000]

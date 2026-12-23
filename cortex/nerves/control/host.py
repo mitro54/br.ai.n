@@ -68,7 +68,7 @@ async def control_config():
 
 @router.patch("/config")
 async def control_patch_config(request: Request):
-    """Update non-secret `paths`, `hardware`, or `builder` settings in `brain.toml`."""
+    """Update non-secret `paths`, `hardware`, `builder`, or safe `models` settings in `brain.toml`."""
     try:
         updates = await request.json()
         if not isinstance(updates, dict):
@@ -76,15 +76,38 @@ async def control_patch_config(request: Request):
         assert_no_inline_secrets(updates)
 
         cfg = get_config()
-        for section_name in ("paths", "hardware", "builder"):
+        safe_model_fields = {
+            "default_expert",
+            "router_model",
+            "auto_discover_ollama",
+            "auto_discover_gguf_dir",
+            "auto_discover_gguf_dirs",
+        }
+        for section_name in ("paths", "hardware", "builder", "models"):
             sec_updates = updates.get(section_name)
             if not isinstance(sec_updates, dict):
                 continue
             target_sec = getattr(cfg, section_name)
-            allowed_fields = set(type(target_sec).model_fields.keys())
+            allowed_fields = safe_model_fields if section_name == "models" else set(type(target_sec).model_fields.keys())
             for k, v in sec_updates.items():
                 if k not in allowed_fields:
-                    raise ValueError(f"Unknown field '{section_name}.{k}'.")
+                    raise ValueError(f"Unknown or disallowed field '{section_name}.{k}'.")
+                if section_name == "models" and k == "auto_discover_gguf_dirs":
+                    if not isinstance(v, list) or len(v) > 16:
+                        raise ValueError("models.auto_discover_gguf_dirs must be a list of at most 16 directories.")
+                    cleaned_dirs: list[str] = []
+                    for item in v:
+                        s = str(item or "").strip()
+                        if "\x00" in s or "\n" in s or "\r" in s:
+                            raise ValueError("Invalid control character in GGUF directory path.")
+                        if s and s not in cleaned_dirs:
+                            cleaned_dirs.append(s)
+                    v = cleaned_dirs
+                elif section_name == "models" and k in ("auto_discover_gguf_dir", "default_expert", "router_model"):
+                    s = str(v or "").strip()
+                    if "\x00" in s or "\n" in s or "\r" in s:
+                        raise ValueError(f"Invalid control character in models.{k}.")
+                    v = s
                 setattr(target_sec, k, v)
 
         cfg = type(cfg).model_validate(cfg.model_dump())
