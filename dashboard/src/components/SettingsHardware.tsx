@@ -10,6 +10,20 @@ interface Props {
 export function SettingsHardware({ onToast }: Props) {
   const [paths, setPaths] = useState<Record<string, string>>({})
   const [hardware, setHardware] = useState<Record<string, string | number>>({})
+  const [modelsCfg, setModelsCfg] = useState<{
+    default_expert: string
+    router_model: string
+    auto_discover_ollama: boolean
+    auto_discover_gguf_dir: string
+    auto_discover_gguf_dirs: string[]
+  }>({
+    default_expert: '',
+    router_model: '',
+    auto_discover_ollama: true,
+    auto_discover_gguf_dir: '~/models',
+    auto_discover_gguf_dirs: [],
+  })
+  const [extraDirDraft, setExtraDirDraft] = useState('')
   const [scan, setScan] = useState<HardwareScanReport | null>(null)
   const [scanning, setScanning] = useState(false)
 
@@ -19,14 +33,24 @@ export function SettingsHardware({ onToast }: Props) {
       .then((cfg) => {
         setPaths((cfg.paths as Record<string, string>) || {})
         setHardware((cfg.hardware as Record<string, string | number>) || {})
+        const m = (cfg.models as Record<string, unknown>) || {}
+        setModelsCfg({
+          default_expert: String(m.default_expert || ''),
+          router_model: String(m.router_model || ''),
+          auto_discover_ollama: m.auto_discover_ollama !== false,
+          auto_discover_gguf_dir: String(m.auto_discover_gguf_dir || '~/models'),
+          auto_discover_gguf_dirs: Array.isArray(m.auto_discover_gguf_dirs)
+            ? m.auto_discover_gguf_dirs.map((x) => String(x))
+            : [],
+        })
       })
       .catch((e) => onToast(`Config load error: ${(e as Error).message}`))
   }, [])
 
   const saveSettings = async () => {
     try {
-      await cortexApi.patchConfig({ paths, hardware })
-      onToast('Saved brain.toml (Desktop source of truth)')
+      await cortexApi.patchConfig({ paths, hardware, models: modelsCfg })
+      onToast('Saved brain.toml (GGUF directories, router, & hardware)')
     } catch (e) {
       onToast(`Save error: ${(e as Error).message}`)
     }
@@ -85,6 +109,94 @@ export function SettingsHardware({ onToast }: Props) {
                 />
               </label>
             ))}
+          </div>
+
+          <div className="mt-3 space-y-2.5 border-t border-slate-800 pt-3">
+            <h3 className="text-xs font-semibold text-cyan-300">Local Model Providers &amp; llama.cpp GGUF Directories</h3>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="block min-w-0">
+                <span className="block font-mono text-[11px] text-slate-400">models.default_expert</span>
+                <input
+                  value={modelsCfg.default_expert}
+                  onChange={(e) => setModelsCfg((p) => ({ ...p, default_expert: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+              </label>
+              <label className="block min-w-0">
+                <span className="block font-mono text-[11px] text-slate-400">models.router_model (Triage)</span>
+                <input
+                  value={modelsCfg.router_model}
+                  onChange={(e) => setModelsCfg((p) => ({ ...p, router_model: e.target.value }))}
+                  placeholder="qwen2.5:1.5b or any local/paid model"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+              </label>
+            </div>
+            <label className="block min-w-0">
+              <span className="block font-mono text-[11px] text-slate-400">models.auto_discover_gguf_dir (Primary GGUF folder)</span>
+              <input
+                value={modelsCfg.auto_discover_gguf_dir}
+                onChange={(e) => setModelsCfg((p) => ({ ...p, auto_discover_gguf_dir: e.target.value }))}
+                placeholder="~/models"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
+              />
+            </label>
+            <div className="space-y-1.5">
+              <span className="block font-mono text-[11px] text-slate-400">Extra GGUF Directories (llama.cpp auto-discovery)</span>
+              <div className="flex gap-1.5">
+                <input
+                  value={extraDirDraft}
+                  onChange={(e) => setExtraDirDraft(e.target.value)}
+                  placeholder="/mnt/ssd/gguf-models"
+                  className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = extraDirDraft.trim()
+                    if (!clean || modelsCfg.auto_discover_gguf_dirs.includes(clean)) return
+                    setModelsCfg((p) => ({ ...p, auto_discover_gguf_dirs: [...p.auto_discover_gguf_dirs, clean] }))
+                    setExtraDirDraft('')
+                  }}
+                  className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-cyan-300 hover:bg-slate-700"
+                >
+                  Add Folder
+                </button>
+              </div>
+              {modelsCfg.auto_discover_gguf_dirs.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {modelsCfg.auto_discover_gguf_dirs.map((d) => (
+                    <span
+                      key={d}
+                      className="inline-flex items-center gap-1.5 rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-200"
+                    >
+                      {d}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setModelsCfg((p) => ({
+                            ...p,
+                            auto_discover_gguf_dirs: p.auto_discover_gguf_dirs.filter((x) => x !== d),
+                          }))
+                        }
+                        className="text-rose-400 hover:text-rose-300"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={modelsCfg.auto_discover_ollama}
+                onChange={(e) => setModelsCfg((p) => ({ ...p, auto_discover_ollama: e.target.checked }))}
+                className="rounded border-slate-700 bg-slate-950"
+              />
+              Auto-discover installed Ollama models
+            </label>
           </div>
         </div>
       </section>

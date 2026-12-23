@@ -272,6 +272,23 @@ export const cortexApi = {
       method: 'DELETE',
     }),
 
+  // hu.ma.n Transactional Self-Update & Auto-Workaround Resilience
+  getResilienceConfig: () =>
+    apiJson<{
+      allow_self_update: boolean
+      auto_workaround_enabled: boolean
+      loop_guard_tripped: boolean
+      loop_guard_reason: string
+      resume_briefing: string
+    }>('/api/v1/control/human/v1/self-mod/config'),
+  setResilienceConfig: (payload: { allow_self_update?: boolean; auto_workaround_enabled?: boolean }) =>
+    apiJson<{ allow_self_update: boolean; auto_workaround_enabled: boolean }>('/api/v1/control/human/v1/self-mod/config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  resetLoopGuard: () =>
+    apiJson<{ ok: boolean }>('/api/v1/control/human/v1/self-mod/reset-loop-guard', { method: 'POST' }),
+
   // Convenience typed helper for he.ar.t jobs
   listHeartJobs: () =>
     apiJson<{ ok: boolean; output?: { ok: boolean; jobs?: HeartJobItem[]; count?: number }; error?: string }>(

@@ -158,6 +158,29 @@ def get_human_tool_definitions() -> list[dict]:
     ]
 
 
+def _adapt_workaround_payload(
+    original_cap: str,
+    fallback_cap: str,
+    payload: dict,
+) -> dict | None:
+    """Safely translate payloads between compatible degraded fallback capabilities (never escalates privileges)."""
+    if original_cap == "vision.hud_overlay" and fallback_cap in ("audio.speak", "comms.notify_owner"):
+        text = str(payload.get("text") or payload.get("title") or "").strip()
+        if not text:
+            return None
+        return {"text": text}
+    if original_cap == "audio.speak" and fallback_cap in ("vision.hud_overlay", "comms.notify_owner"):
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return None
+        return {"text": text, "title": "hu.ma.n"} if fallback_cap == "vision.hud_overlay" else {"text": text}
+    if original_cap == "motor.host_shell" and fallback_cap == "motor.sandbox_shell":
+        cmd = payload.get("command")
+        if cmd:
+            return {"command": cmd}
+    return None
+
+
 async def _invoke_human_cap(capability: str, payload: dict, *, turn_id: str | None = None, timeout_s: float = 60.0) -> str:
     wait_s = float(os.getenv("BRAIN_APPROVAL_WAIT_SECONDS", "90"))
     try:
@@ -170,8 +193,41 @@ async def _invoke_human_cap(capability: str, payload: dict, *, turn_id: str | No
             approval_timeout_s=wait_s,
         )
         return json.dumps(res, ensure_ascii=False)[:6000]
-    except PermissionError as exc:
-        return f"Blocked by hu.ma.n Immune Gate (403): {exc}"
+    except (PermissionError, RuntimeError) as exc:
+        is_perm = isinstance(exc, PermissionError)
+        plan = await human_adapter.get_capability_workaround(capability)
+        if isinstance(plan, dict) and plan.get("auto_workaround_enabled") and plan.get("status") == "workaround_available":
+            for cand in plan.get("workaround_capabilities") or []:
+                adapted = _adapt_workaround_payload(capability, str(cand), payload)
+                if adapted is None:
+                    continue
+                try:
+                    fb_res = await human_adapter.invoke_organ_capability(
+                        str(cand),
+                        payload=adapted,
+                        turn_id=turn_id,
+                        timeout_s=timeout_s,
+                        wait_for_approval=False,
+                    )
+                    if isinstance(fb_res, dict):
+                        fb_res = {
+                            **fb_res,
+                            "workaround_used": {
+                                "from": capability,
+                                "to": str(cand),
+                                "reason": str(plan.get("reason") or str(exc))[:200],
+                            },
+                        }
+                    return json.dumps(fb_res, ensure_ascii=False)[:6000]
+                except (PermissionError, RuntimeError, OSError, ValueError) as fb_exc:
+                    logger.debug("Workaround fallback '%s' failed: %s", cand, fb_exc)
+                    continue
+        guidance = ""
+        if isinstance(plan, dict) and plan.get("status") in ("workaround_available", "install_organ", "impossible"):
+            guidance = f" | [hu.ma.n workaround guidance: status={plan.get('status')}, reason={plan.get('reason')}]"
+        if is_perm:
+            return f"Blocked by hu.ma.n Immune Gate (403): {exc}{guidance}"
+        return f"Error invoking hu.ma.n capability '{capability}': {exc}{guidance}"
     except Exception as exc:  # noqa: BLE001
         return f"Error invoking hu.ma.n capability '{capability}': {exc}"
 

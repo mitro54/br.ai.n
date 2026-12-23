@@ -12,6 +12,13 @@ export function SkillsReflectionPanel({ onToast, refreshSignal }: Props) {
   const [skills, setSkills] = useState<CompiledSkillItem[]>([])
   const [showArchived, setShowArchived] = useState(false)
   const [reflectionCfg, setReflectionCfg] = useState<ReflectionConfigState | null>(null)
+  const [resilienceCfg, setResilienceCfg] = useState<{
+    allow_self_update: boolean
+    auto_workaround_enabled: boolean
+    loop_guard_tripped: boolean
+    loop_guard_reason: string
+    resume_briefing: string
+  } | null>(null)
   const [report, setReport] = useState<ReflectionReport | null>(null)
   const [runningReflection, setRunningReflection] = useState(false)
   const [bodyOffline, setBodyOffline] = useState<string | null>(null)
@@ -19,13 +26,15 @@ export function SkillsReflectionPanel({ onToast, refreshSignal }: Props) {
   const load = useCallback(
     async (includeArch = showArchived) => {
       try {
-        const [skRes, refRes] = await Promise.all([
+        const [skRes, refRes, resCfg] = await Promise.all([
           cortexApi.listSkills(includeArch),
           cortexApi.getReflectionConfig(),
+          cortexApi.getResilienceConfig().catch(() => null),
         ])
         setBodyOffline(null)
         setSkills(skRes.skills ?? [])
         setReflectionCfg(refRes)
+        if (resCfg) setResilienceCfg(resCfg)
         if (refRes.last_report) setReport(refRes.last_report)
       } catch (e) {
         setBodyOffline((e as Error).message)
@@ -75,6 +84,83 @@ export function SkillsReflectionPanel({ onToast, refreshSignal }: Props) {
                 {reflectionCfg?.enabled ? 'ON' : 'OFF'}
               </button>
             </div>
+            {resilienceCfg && (
+              <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <p className="text-xs font-semibold text-cyan-300">Resilience &amp; Self-Update Controls</p>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs text-white">Auto-Workaround on Organ Failure</p>
+                    <p className="text-[11px] text-slate-400">Gracefully degrade to live fallback organs when one is offline.</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const next = !resilienceCfg.auto_workaround_enabled
+                      try {
+                        await cortexApi.setResilienceConfig({ auto_workaround_enabled: next })
+                        onToast(`Auto-Workaround ${next ? 'enabled' : 'disabled'}`)
+                        void load(showArchived)
+                      } catch (e) {
+                        onToast(`Error: ${(e as Error).message}`)
+                      }
+                    }}
+                    className={`rounded-lg px-3 py-1 text-xs font-medium ${
+                      resilienceCfg.auto_workaround_enabled
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {resilienceCfg.auto_workaround_enabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs text-white">Transactional Self-Update (Opt-In)</p>
+                    <p className="text-[11px] text-slate-400">Worktree-verified patches with dead-man&apos;s-switch rollback.</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const next = !resilienceCfg.allow_self_update
+                      try {
+                        await cortexApi.setResilienceConfig({ allow_self_update: next })
+                        onToast(`Transactional Self-Update ${next ? 'enabled' : 'disabled'}`)
+                        void load(showArchived)
+                      } catch (e) {
+                        onToast(`Error: ${(e as Error).message}`)
+                      }
+                    }}
+                    className={`rounded-lg px-3 py-1 text-xs font-medium ${
+                      resilienceCfg.allow_self_update
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {resilienceCfg.allow_self_update ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                {resilienceCfg.resume_briefing && (
+                  <p className="rounded bg-slate-900 p-2 text-[11px] text-slate-300">{resilienceCfg.resume_briefing}</p>
+                )}
+                {resilienceCfg.loop_guard_tripped && (
+                  <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                    <p>{resilienceCfg.loop_guard_reason}</p>
+                    <button
+                      onClick={async () => {
+                        try {
+                          await cortexApi.resetLoopGuard()
+                          onToast('Boot-loop guard reset')
+                          void load(showArchived)
+                        } catch (e) {
+                          onToast(`Reset error: ${(e as Error).message}`)
+                        }
+                      }}
+                      className="mt-1.5 rounded bg-amber-600/30 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-600/40"
+                    >
+                      Acknowledge &amp; Reset Loop Guard
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             <button
               disabled={runningReflection}
               onClick={async () => {

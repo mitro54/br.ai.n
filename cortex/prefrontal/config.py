@@ -121,6 +121,7 @@ class ModelsConfig(BaseModel):
     router_model: str = Field(default_factory=lambda: os.getenv("ROUTER_MODEL", "qwen2.5:1.5b"))
     auto_discover_ollama: bool = True
     auto_discover_gguf_dir: str = "~/models"
+    auto_discover_gguf_dirs: list[str] = Field(default_factory=list)
     presets: dict[str, ModelPresetConfig] = Field(default_factory=dict)
 
 

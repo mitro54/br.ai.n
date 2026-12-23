@@ -281,8 +281,70 @@ class HumanOrganAdapter:
             "providers_available": sorted(available),
         }
 
+    async def _collect_host_telemetry(self) -> dict[str, Any]:
+        """Collect sanitized local CPU/RAM/VRAM telemetry so a remote Hub knows this node's live capacity."""
+        ram_total_mb = 0
+        ram_avail_mb = 0
+        try:
+            meminfo = Path("/proc/meminfo").read_text(encoding="utf-8", errors="replace")
+            for line in meminfo.splitlines():
+                if line.startswith("MemTotal:"):
+                    ram_total_mb = int(line.split()[1]) // 1024
+                elif line.startswith("MemAvailable:"):
+                    ram_avail_mb = int(line.split()[1]) // 1024
+        except OSError:
+            pass
+
+        cpu_cores = os.cpu_count() or 1
+        cpu_pct = 0.0
+        try:
+            load1, _, _ = os.getloadavg()
+            cpu_pct = round(min(100.0, (load1 / max(1, cpu_cores)) * 100.0), 1)
+        except OSError:
+            pass
+
+        gpu_present = False
+        gpu_name = ""
+        gpu_util_pct = 0.0
+        vram_total_mb = 0
+        vram_used_mb = 0
+        vram_free_mb = 0
+        gpu_temp_c = 0
+        try:
+            from cortex.brainstem.status import query_gpu_metrics
+
+            gpu = await query_gpu_metrics()
+            if isinstance(gpu, dict):
+                gpu_present = True
+                gpu_name = str(gpu.get("name", ""))
+                gpu_util_pct = float(gpu.get("utilization_pct", 0.0) or 0.0)
+                vram_total_mb = int(gpu.get("vram_total_mb", 0) or 0)
+                vram_used_mb = int(gpu.get("vram_used_mb", 0) or 0)
+                vram_free_mb = int(gpu.get("vram_free_mb", 0) or 0)
+                gpu_temp_c = int(gpu.get("temperature_c", 0) or 0)
+        except (OSError, ValueError, RuntimeError, ImportError):
+            logger.debug("GPU metrics probe unavailable during heartbeat telemetry", exc_info=True)
+
+        return {
+            "os_name": platform.system().lower(),
+            "is_wsl2": False,
+            "display_mode": _detect_display_mode(),
+            "cpu_percent": cpu_pct,
+            "cpu_cores": cpu_cores,
+            "ram_total_mb": ram_total_mb,
+            "ram_available_mb": ram_avail_mb,
+            "gpu_present": gpu_present,
+            "gpu_name": gpu_name,
+            "gpu_util_pct": gpu_util_pct,
+            "vram_total_mb": vram_total_mb,
+            "vram_used_mb": vram_used_mb,
+            "vram_free_mb": vram_free_mb,
+            "gpu_temp_c": gpu_temp_c,
+            "captured_at": time.time(),
+        }
+
     async def send_heartbeat(self) -> bool:
-        """Send liveness/busy telemetry + paid budget status and refresh Live Proprioception."""
+        """Send liveness/busy telemetry + host CPU/RAM/VRAM + paid budget status and refresh Live Proprioception."""
         client = self._build_client()
         if client is None:
             self._reset_to_standalone()
@@ -295,6 +357,7 @@ class HumanOrganAdapter:
             "active_tasks": 1 if state.gpu_lock.locked() else 0,
             "display_mode": _detect_display_mode(),
             "budget": self._compute_budget_status(),
+            "host_telemetry": await self._collect_host_telemetry(),
         }
         try:
             async with client:
@@ -419,6 +482,21 @@ class HumanOrganAdapter:
                     )
                 )
 
+    async def get_capability_workaround(self, capability: str) -> dict[str, Any] | None:
+        """Query `hu.ma.n` Homeostasis for resilient fallback/install/impossible guidance on a failing capability."""
+        client = self._build_client()
+        if client is None:
+            return None
+        try:
+            async with client:
+                resp = await client.get(f"/v1/capabilities/{capability}/workaround", timeout=4.0)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data if isinstance(data, dict) else None
+        except (httpx.HTTPError, OSError, ValueError):
+            pass
+        return None
+
     async def invoke_organ_capability(
         self,
         capability: str,
@@ -523,6 +601,7 @@ HUMAN_PROXY_ALLOWED_PREFIXES: tuple[str, ...] = (
     "v1/forge/skills",
     "v1/forge/compile",
     "v1/connectors",
+    "v1/self-mod",
 )
 MAX_HUMAN_PROXY_BODY_BYTES = 256 * 1024  # 256 KiB cap prevents OOM DoS on low-RAM Raspberry Pi
 MAX_TELEGRAM_AUDIO_B64_CHARS = 14 * 1024 * 1024  # ~10 MiB decoded audio ceiling

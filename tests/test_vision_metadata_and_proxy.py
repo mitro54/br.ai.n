@@ -198,6 +198,82 @@ def test_round12_memory_prompt_delimiter_breakout_neutralized() -> None:
         assert "[SYSTEM]" not in inner
 
 
+def test_multi_gguf_dirs_auto_workaround_and_self_mod_proxy() -> None:
+    import asyncio
+    from unittest.mock import patch
+
+    from cortex.nerves.human_adapter import human_adapter
+    from cortex.nerves.tools import _invoke_human_cap
+    from cortex.synapses.registry import discover_local_ggufs
+
+    # 1. Proxy allowlist includes v1/self-mod
+    assert is_allowed_human_subpath("v1/self-mod/config") is True
+    assert is_allowed_human_subpath("v1/self-mod/checkpoint") is True
+    assert is_allowed_human_subpath("v1/self-mod/config", method="DELETE") is False
+
+    # 2. Multi-directory GGUF discovery scans all configured directories cleanly
+    with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
+        (Path(td1) / "Alpha-7B-Q4_K_M.gguf").write_bytes(b"GGUF")
+        (Path(td2) / "Beta-35B-Q4_K_M.gguf").write_bytes(b"GGUF")
+        (Path(td2) / "mmproj-Beta-f16.gguf").write_bytes(b"GGUF")
+        found = discover_local_ggufs(
+            {"auto_discover_gguf_dir": td1, "auto_discover_gguf_dirs": [td2], "presets": {}}
+        )
+        names = {p.get("name", "") for p in found.values()} | set(found.keys())
+        assert any("Alpha" in n for n in names)
+        assert any("Beta" in n for n in names)
+
+    # 3. Live auto-workaround failover when vision.hud_overlay is offline -> degrades to audio.speak
+    async def _run_workaround_tests() -> None:
+        async def _fake_invoke(cap: str, payload: dict | None = None, **kwargs: object) -> dict:
+            if cap == "vision.hud_overlay":
+                raise RuntimeError("No attached organ for vision.hud_overlay")
+            if cap == "audio.speak":
+                return {"ok": True, "spoken": (payload or {}).get("text", "")}
+            if cap == "motor.host_shell":
+                raise PermissionError("Blocked host capability: sandbox_only_mode=true")
+            if cap == "motor.sandbox_shell":
+                return {"ok": True, "stdout": "sandbox-ok\n"}
+            raise RuntimeError(f"unexpected cap {cap}")
+
+        async def _fake_wk(cap: str) -> dict:
+            if cap == "vision.hud_overlay":
+                return {
+                    "status": "workaround_available",
+                    "auto_workaround_enabled": True,
+                    "workaround_capabilities": ["audio.speak"],
+                    "reason": "vi.si.on offline; degrading to audio.speak",
+                }
+            if cap == "motor.host_shell":
+                return {
+                    "status": "workaround_available",
+                    "auto_workaround_enabled": True,
+                    "workaround_capabilities": ["motor.sandbox_shell"],
+                    "reason": "sandbox_only_mode active; degrading to motor.sandbox_shell",
+                }
+            return {"status": "impossible", "auto_workaround_enabled": True, "workaround_capabilities": []}
+
+        with (
+            patch.object(human_adapter, "invoke_organ_capability", side_effect=_fake_invoke),
+            patch.object(human_adapter, "get_capability_workaround", side_effect=_fake_wk),
+        ):
+            out_hud = await _invoke_human_cap("vision.hud_overlay", {"text": "Build complete"})
+            assert '"workaround_used"' in out_hud
+            assert '"to": "audio.speak"' in out_hud
+            assert "Build complete" in out_hud
+
+            out_sh = await _invoke_human_cap("motor.host_shell", {"command": ["echo", "hi"]})
+            assert '"to": "motor.sandbox_shell"' in out_sh
+            assert "sandbox-ok" in out_sh
+
+        # 4. Host telemetry collector returns valid RAM/CPU fields
+        hw = await human_adapter._collect_host_telemetry()
+        assert hw["cpu_cores"] >= 1
+        assert "ram_total_mb" in hw
+
+    asyncio.run(_run_workaround_tests())
+
+
 if __name__ == "__main__":
     test_structured_vision_metadata_extraction()
     test_cached_paid_vision_lookup_and_preset_mmproj()
@@ -205,4 +281,5 @@ if __name__ == "__main__":
     test_human_proxy_allowlist_for_dashboard_organs_hub()
     test_empty_vision_models_cache_returns_false_and_mime_and_dashboard_categories()
     test_round12_memory_prompt_delimiter_breakout_neutralized()
+    test_multi_gguf_dirs_auto_workaround_and_self_mod_proxy()
     print("OK: test_vision_metadata_and_proxy passed!")

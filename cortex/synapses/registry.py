@@ -99,6 +99,7 @@ def load_models_registry() -> dict:
             "presets": presets,
             "auto_discover_ollama": cfg.models.auto_discover_ollama,
             "auto_discover_gguf_dir": cfg.models.auto_discover_gguf_dir,
+            "auto_discover_gguf_dirs": list(cfg.models.auto_discover_gguf_dirs),
         }
 
     if not os.path.isfile(MODELS_CONFIG_PATH):
@@ -124,9 +125,26 @@ def get_default_expert_config() -> dict:
 
 
 def discover_local_ggufs(registry: dict) -> dict[str, dict]:
-    """Discover standalone local GGUF models not already covered by a preset."""
-    gguf_dir = os.path.expanduser(registry.get("auto_discover_gguf_dir", "~/models"))
-    if not os.path.isdir(gguf_dir):
+    """Discover standalone local GGUF models across all configured GGUF directories."""
+    raw_dirs: list[str] = []
+    primary = str(registry.get("auto_discover_gguf_dir") or "~/models").strip()
+    if primary:
+        raw_dirs.append(primary)
+    extra_dirs = registry.get("auto_discover_gguf_dirs") or []
+    if isinstance(extra_dirs, list):
+        for d in extra_dirs:
+            s = str(d or "").strip()
+            if s:
+                raw_dirs.append(s)
+
+    scan_dirs: list[str] = []
+    seen_dirs: set[str] = set()
+    for d in raw_dirs:
+        exp = os.path.abspath(os.path.expanduser(d))
+        if exp not in seen_dirs and os.path.isdir(exp):
+            seen_dirs.add(exp)
+            scan_dirs.append(exp)
+    if not scan_dirs:
         return {}
 
     preset_paths = {
@@ -136,33 +154,36 @@ def discover_local_ggufs(registry: dict) -> dict[str, dict]:
     }
 
     discovered: dict[str, dict] = {}
-    for root, _dirs, files in os.walk(gguf_dir):
-        for fname in sorted(files):
-            lower = fname.lower()
-            if not lower.endswith(".gguf"):
-                continue
-            if any(skip in lower for skip in ("mmproj", "engram", "mtp-")):
-                continue
-            if re.search(r"-0000[2-9]-of-|-000[1-9]\d-of-", lower):
-                continue
-            full_path = os.path.abspath(os.path.join(root, fname))
-            if full_path in preset_paths:
-                continue
-            clean_name = re.sub(r"-00001-of-\d+", "", fname[:-5])
-            label = f"GGUF: {clean_name}"
-            discovered[label] = {
-                "model": full_path,
-                "provider": "llamacpp",
-                "base_url": os.getenv("LLAMACPP_URL", "http://localhost:8080"),
-                "ctx_size": EXPERT_CTX,
-                "args": [
-                    "--cache-type-k", "q8_0",
-                    "--cache-type-v", "q8_0",
-                    "--flash-attn", "on",
-                    "--no-mmproj",
-                    "--load-mode", "mmap",
-                ],
-            }
+    seen_files: set[str] = set()
+    for gguf_dir in scan_dirs:
+        for root, _dirs, files in os.walk(gguf_dir):
+            for fname in sorted(files):
+                lower = fname.lower()
+                if not lower.endswith(".gguf"):
+                    continue
+                if any(skip in lower for skip in ("mmproj", "engram", "mtp-")):
+                    continue
+                if re.search(r"-0000[2-9]-of-|-000[1-9]\d-of-", lower):
+                    continue
+                full_path = os.path.abspath(os.path.join(root, fname))
+                if full_path in preset_paths or full_path in seen_files:
+                    continue
+                seen_files.add(full_path)
+                clean_name = re.sub(r"-00001-of-\d+", "", fname[:-5])
+                label = f"GGUF: {clean_name}"
+                discovered[label] = {
+                    "model": full_path,
+                    "provider": "llamacpp",
+                    "base_url": os.getenv("LLAMACPP_URL", "http://localhost:8080"),
+                    "ctx_size": EXPERT_CTX,
+                    "args": [
+                        "--cache-type-k", "q8_0",
+                        "--cache-type-v", "q8_0",
+                        "--flash-attn", "on",
+                        "--no-mmproj",
+                        "--load-mode", "mmap",
+                    ],
+                }
     return discovered
 
 

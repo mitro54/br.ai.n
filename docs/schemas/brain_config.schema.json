@@ -154,6 +154,13 @@
           "title": "Auto Discover Gguf Dir",
           "type": "string"
         },
+        "auto_discover_gguf_dirs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Auto Discover Gguf Dirs",
+          "type": "array"
+        },
         "presets": {
           "additionalProperties": {
             "$ref": "#/$defs/ModelPresetConfig"
