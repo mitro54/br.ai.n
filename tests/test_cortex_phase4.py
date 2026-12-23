@@ -6,7 +6,7 @@ import asyncio
 import importlib.util
 import tempfile
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import orchestrator
 import router
@@ -83,19 +83,29 @@ async def test_kb_ingestion_file_dir_and_ssrf_guard():
             except ValueError:
                 pass
 
-        # Valid public URL (mocked DNS + HTTP) ingests cleanly
-        fake_resp = MagicMock(status_code=200)
-        fake_resp.headers = {"content-type": "text/html; charset=utf-8"}
-        fake_resp.text = "<html><title>Public Guide</title><body><main>Useful robotics spec</main></body></html>"
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=fake_resp)
+        # Valid public URL (mocked DNS + streaming HTTP) ingests cleanly
+        import httpx
+
+        fake_html = "<html><title>Public Guide</title><body><main>Useful robotics spec</main></body></html>"
+        mock_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    200,
+                    text=fake_html,
+                    headers={"content-type": "text/html; charset=utf-8"},
+                )
+            )
+        )
         orchestrator.http_client = mock_client
 
         fake_addrinfo = [(2, 1, 6, "", ("93.184.216.34", 443))]
-        with patch("cortex.hippocampus.kb_ingest.socket.getaddrinfo", return_value=fake_addrinfo):
-            web_entry = await kb_ingest.ingest_web_url("https://example.com/guide", namespace="web", store=store)
-            assert web_entry.title == "Public Guide"
-            assert "Useful robotics spec" in web_entry.content
+        try:
+            with patch("cortex.hippocampus.kb_ingest.socket.getaddrinfo", return_value=fake_addrinfo):
+                web_entry = await kb_ingest.ingest_web_url("https://example.com/guide", namespace="web", store=store)
+                assert web_entry.title == "Public Guide"
+                assert "Useful robotics spec" in web_entry.content
+        finally:
+            await mock_client.aclose()
     print("test_kb_ingestion_file_dir_and_ssrf_guard passed!")
 
 

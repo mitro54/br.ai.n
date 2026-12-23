@@ -58,10 +58,15 @@ def assert_safe_ingest_path(path: Path) -> None:
 
 
 def _validate_public_url(url: str) -> str:
-    """Validate HTTP(S) URL and block SSRF against loopback, private, link-local, or metadata IPs."""
-    parsed = urlparse(url.strip())
+    """Validate HTTP(S) URL and block SSRF against loopback, private, link-local, metadata IPs, and creds."""
+    raw = (url or "").strip()
+    if not raw or any(ch in raw for ch in ("\x00", "\r", "\n")):
+        raise ValueError("Invalid URL containing control characters.")
+    parsed = urlparse(raw)
     if parsed.scheme not in ("http", "https"):
         raise ValueError(f"Unsupported URL scheme '{parsed.scheme}'. Only http/https allowed.")
+    if parsed.username or parsed.password:
+        raise ValueError("Embedded URL credentials are forbidden.")
     hostname = parsed.hostname
     if not hostname:
         raise ValueError("URL is missing a hostname.")
@@ -206,23 +211,37 @@ async def ingest_web_url(
         owns_client = True
 
     try:
-        resp: httpx.Response | None = None
+        byte_cap = min(1_048_576, max(16384, int(max_chars) * 4))
+        status_code = 0
+        content_type = ""
+        raw_bytes = b""
         for _ in range(5):
-            resp = await client.get(current_url, follow_redirects=False, timeout=20.0)
-            if resp.status_code in (301, 302, 303, 307, 308):
-                loc = resp.headers.get("location")
-                if not loc:
-                    break
-                current_url = _validate_public_url(urljoin(current_url, loc))
-                continue
-            break
+            async with client.stream("GET", current_url, follow_redirects=False, timeout=20.0) as resp:
+                status_code = resp.status_code
+                content_type = resp.headers.get("content-type", "").lower()
+                if status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        break
+                    current_url = _validate_public_url(urljoin(current_url, loc))
+                    continue
+                if status_code == 200:
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in resp.aiter_bytes():
+                        rem = byte_cap - total
+                        if rem <= 0:
+                            break
+                        piece = chunk[:rem]
+                        chunks.append(piece)
+                        total += len(piece)
+                    raw_bytes = b"".join(chunks)
+                break
 
-        if resp is None or resp.status_code != 200:
-            code = resp.status_code if resp is not None else 0
-            raise RuntimeError(f"Failed to fetch {current_url} (HTTP {code})")
+        if status_code != 200:
+            raise RuntimeError(f"Failed to fetch {current_url} (HTTP {status_code})")
 
-        content_type = resp.headers.get("content-type", "").lower()
-        body = resp.text[:max_chars * 2]
+        body = raw_bytes.decode("utf-8", errors="replace")[: max_chars * 2]
         if "html" in content_type or "<html" in body[:500].lower():
             page_title, clean_text = _strip_html(body)
         else:

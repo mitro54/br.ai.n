@@ -377,6 +377,66 @@ def test_adversarial_config_patch_models_proxy_narrowing_and_workaround_safety()
     assert "sk-ant-api03-AAAA" not in adapted["text"]
 
 
+def test_round14_edge_delete_proxy_kb_stream_cap_and_lan_to_loopback_csrf() -> None:
+    import asyncio
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from cortex.app import create_app
+    from cortex.edge.routes import _is_allowed_human_subpath
+    from cortex.hippocampus.kb_ingest import _validate_public_url, ingest_web_url
+    from cortex.hippocampus.kb_store import KBStore
+    from cortex.prefrontal.state import state
+
+    # 1. Pi edge human proxy honors HTTP method on DELETE (allows connectors/<name>, blocks others)
+    assert _is_allowed_human_subpath("v1/connectors/github_mcp", method="DELETE") is True
+    assert _is_allowed_human_subpath("v1/approvals/apr-123", method="DELETE") is False
+    assert _is_allowed_human_subpath("v1/self-mod/config", method="DELETE") is False
+
+    # 2. KB web ingest rejects embedded creds & control chars and stream-caps oversized responses
+    for bad_url in ("https://user:secret@example.com/page", "https://example.com/a\r\nb"):
+        try:
+            _validate_public_url(bad_url)
+            raise AssertionError(f"Should have rejected {bad_url}")
+        except ValueError:
+            pass
+
+    async def _run_kb_stream() -> None:
+        big_html = "<html><title>Big</title><body>" + ("X" * 300_000) + "</body></html>"
+        old_cli = state.http_client
+        state.http_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(200, text=big_html, headers={"content-type": "text/html"})
+            )
+        )
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                store = KBStore(td)
+                # Patch _validate_public_url to avoid live DNS during offline unit test
+                from unittest.mock import patch
+
+                with patch("cortex.hippocampus.kb_ingest._validate_public_url", side_effect=lambda u: u):
+                    entry = await ingest_web_url("https://example.test/huge", store=store, max_chars=2000)
+                assert entry.title == "Big"
+                assert len(entry.content) <= 2000
+        finally:
+            await state.http_client.aclose()
+            state.http_client = old_cli
+
+    asyncio.run(_run_kb_stream())
+
+    # 3. Cross-origin LAN IP or `.local` origin hitting loopback `127.0.0.1:8000` MUST be rejected (403)
+    client = TestClient(create_app())
+    for evil_origin in ("http://evil.local", "http://192.168.1.99:8080"):
+        r = client.patch(
+            "/api/v1/control/config",
+            json={},
+            headers={"Host": "127.0.0.1:8000", "Origin": evil_origin},
+        )
+        assert r.status_code == 403, f"Expected CSRF block for Origin={evil_origin}"
+
+
 if __name__ == "__main__":
     test_structured_vision_metadata_extraction()
     test_cached_paid_vision_lookup_and_preset_mmproj()
@@ -386,4 +446,5 @@ if __name__ == "__main__":
     test_round12_memory_prompt_delimiter_breakout_neutralized()
     test_multi_gguf_dirs_auto_workaround_and_self_mod_proxy()
     test_adversarial_config_patch_models_proxy_narrowing_and_workaround_safety()
+    test_round14_edge_delete_proxy_kb_stream_cap_and_lan_to_loopback_csrf()
     print("OK: test_vision_metadata_and_proxy passed!")

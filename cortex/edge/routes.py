@@ -40,10 +40,10 @@ def _is_safe_relative_subpath(subpath: str, *, allow_empty: bool = False) -> boo
     return not any(p in (".", "..") for p in parts)
 
 
-def _is_allowed_human_subpath(subpath: str) -> bool:
+def _is_allowed_human_subpath(subpath: str, *, method: str = "GET") -> bool:
     from cortex.nerves.human_adapter import is_allowed_human_subpath
 
-    return is_allowed_human_subpath(subpath)
+    return is_allowed_human_subpath(subpath, method=method)
 
 
 def _verify_relay_auth(request: Request) -> bool:
@@ -272,7 +272,7 @@ async def control_human_proxy(subpath: str, request: Request):
     from cortex.nerves.human_adapter import MAX_HUMAN_PROXY_BODY_BYTES
     from cortex.prefrontal.secrets import redact_secrets_in_text
 
-    if not _is_allowed_human_subpath(subpath):
+    if not _is_allowed_human_subpath(subpath, method=request.method):
         return JSONResponse(status_code=400, content={"error": "Disallowed hu.ma.n subpath."})
     clean_sub = subpath.strip("/")
     if edge_state.http_client is None:
@@ -468,7 +468,7 @@ def create_app() -> FastAPI:
     router_app.add_api_route(
         "/api/v1/control/human/{subpath:path}",
         control_human_proxy,
-        methods=["GET", "POST", "PUT"],
+        methods=["GET", "POST", "PUT", "DELETE"],
         include_in_schema=False,
     )
     router_app.add_api_route(

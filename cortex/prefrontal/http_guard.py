@@ -91,6 +91,30 @@ def is_allowed_local_host(hostname: str) -> bool:
     return isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.IPv4Network("100.64.0.0/10")
 
 
+def _is_loopback_host(hostname: str) -> bool:
+    h = (hostname or "").strip().lower().rstrip(".")
+    if h in _DEFAULT_TEST_AND_LOCAL_HOSTS:
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback
+    except ValueError:
+        return False
+
+
+def _is_allowed_origin(origin_host: str, target_host: str) -> bool:
+    """Allow same-host, loopback-to-loopback, explicitly allowlisted, or same-LAN non-loopback origins."""
+    if not origin_host:
+        return False
+    if origin_host == target_host or origin_host in _extra_allowed_hosts():
+        return True
+    if _is_loopback_host(target_host):
+        return _is_loopback_host(origin_host)
+    return is_allowed_local_host(origin_host)
+
+
 def install_http_security_guard(app: FastAPI) -> None:
     """Attach DNS Rebinding & Drive-By CSRF middleware to a local/LAN FastAPI app."""
 
@@ -120,7 +144,7 @@ def install_http_security_guard(app: FastAPI) -> None:
                         content={"error": "Rejected opaque 'Origin: null' browser request (CSRF guard)."},
                     )
                 origin_host = extract_hostname(origin_hdr)
-                if not is_allowed_local_host(origin_host) and origin_host != host_name:
+                if not _is_allowed_origin(origin_host, host_name):
                     return JSONResponse(
                         status_code=403,
                         content={"error": f"Rejected cross-origin request from '{origin_host}' (CSRF guard)."},
