@@ -24,6 +24,8 @@ from cortex.prefrontal.state import state
 from cortex.synapses.catalog import refresh_all_provider_catalogs
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+for _noisy_logger in ("httpx", "httpx2", "httpcore", "httpcore2"):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 logger = logging.getLogger("Bob-Orchestrator")
 
 
