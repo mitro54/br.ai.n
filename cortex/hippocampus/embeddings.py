@@ -1,7 +1,7 @@
 """CPU-only local embedding backends for hybrid FTS5 + semantic search (`cortex.hippocampus.embeddings`).
 
 Uses `fastembed` (ONNX Runtime, strictly `CPUExecutionProvider`, 0 MiB GPU VRAM) with
-`intfloat/multilingual-e5-small` (100+ languages, ~120MB quantized ONNX downloaded once on first use)
+`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (50+ languages, downloaded once on first use)
 when installed via `uv sync --extra semantic`, and falls back seamlessly to a deterministic
 zero-dependency multilingual character-ngram + word-hash embedder when offline or on lightweight Pi nodes.
 """
@@ -19,7 +19,7 @@ from typing import Protocol
 logger = logging.getLogger("Bob-Embeddings")
 
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
-DEFAULT_ONNX_MODEL = "intfloat/multilingual-e5-small"
+DEFAULT_ONNX_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 
 class EmbeddingBackend(Protocol):
@@ -127,8 +127,12 @@ class FastEmbedOnnxEmbedder:
     def embed(self, text: str, *, is_query: bool = False) -> list[float]:
         if not self._ensure_loaded() or self._model is None:
             return self._fallback.embed(text, is_query=is_query)
-        prefix = "query: " if is_query else "passage: "
-        prompt = f"{prefix}{(text or '').strip()[:2000]}"
+        clean = (text or "").strip()[:2000]
+        if "e5" in self.model_name.lower():
+            prefix = "query: " if is_query else "passage: "
+            prompt = f"{prefix}{clean}"
+        else:
+            prompt = clean
         vec_raw = next(iter(self._model.embed([prompt])))
         return _l2_normalize([float(x) for x in vec_raw])
 

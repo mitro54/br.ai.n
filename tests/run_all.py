@@ -23,6 +23,7 @@ def main() -> int:
     env = dict(**__import__("os").environ)
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{REPO_ROOT}:{existing_pp}" if existing_pp else str(REPO_ROOT)
+    env.setdefault("BRAIN_EMBED_BACKEND", "hash")
 
     failed: list[str] = []
     for tf in test_files:
