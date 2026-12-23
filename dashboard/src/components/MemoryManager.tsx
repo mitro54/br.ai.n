@@ -1,4 +1,4 @@
-import { Brain, Plus, Search, Trash2 } from 'lucide-react'
+import { Brain, Copy, Plus, Search, Send, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { cortexApi } from '../api/client'
 import type { MemoryCategory, MemoryItem } from '../types/cortex'
@@ -14,6 +14,7 @@ export function MemoryManager({ onToast }: Props) {
   const [query, setQuery] = useState('')
   const [filterCat, setFilterCat] = useState('')
   const [includeUntrusted, setIncludeUntrusted] = useState(false)
+  const [selectedMemory, setSelectedMemory] = useState<MemoryItem | null>(null)
 
   // Add new memory form
   const [newContent, setNewContent] = useState('')
@@ -157,26 +158,28 @@ export function MemoryManager({ onToast }: Props) {
           {memories.map((m) => (
             <div
               key={m.id}
-              className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3 sm:flex-row sm:items-start sm:justify-between"
+              onClick={() => setSelectedMemory(m)}
+              className="flex cursor-pointer flex-col gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3 transition hover:border-purple-500/50 hover:bg-slate-900/80 sm:flex-row sm:items-start sm:justify-between"
             >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[10px] text-purple-300">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 overflow-hidden">
+                  <span className="shrink-0 rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[10px] text-purple-300">
                     {m.category}
                   </span>
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                  <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                     {m.provenance}
                   </span>
                   {m.tags.map((t) => (
-                    <span key={t} className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-cyan-300">
+                    <span key={t} className="truncate rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-cyan-300">
                       #{t}
                     </span>
                   ))}
                 </div>
-                <p className="mt-1.5 break-words text-xs text-slate-200">{m.content}</p>
+                <p className="mt-1.5 line-clamp-2 break-words text-xs text-slate-200">{m.content}</p>
               </div>
               <button
-                onClick={async () => {
+                onClick={async (ev) => {
+                  ev.stopPropagation()
                   try {
                     await cortexApi.forgetMemory(m.id)
                     onToast('Memory forgotten')
@@ -194,6 +197,100 @@ export function MemoryManager({ onToast }: Props) {
           ))}
         </div>
       </section>
+
+      {selectedMemory && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm sm:p-6"
+          onClick={() => setSelectedMemory(null)}
+        >
+          <div
+            className="flex max-h-[82vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-5 py-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded bg-purple-500/20 px-2 py-0.5 font-mono text-[11px] text-purple-300">
+                  {selectedMemory.category}
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+                  {selectedMemory.provenance}
+                </span>
+                <span className="font-mono text-[10px] text-slate-500">id: {selectedMemory.id}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedMemory(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              {selectedMemory.tags.length > 0 && (
+                <div className="mb-3 flex flex-wrap gap-1.5">
+                  {selectedMemory.tags.map((t) => (
+                    <span key={t} className="rounded bg-slate-800 px-2 py-0.5 text-[10px] text-cyan-300">
+                      #{t}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-slate-950 p-3.5 font-sans text-xs leading-relaxed text-slate-100">
+                {selectedMemory.content}
+              </pre>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(selectedMemory.content)
+                    onToast('Copied memory to clipboard')
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                >
+                  <Copy className="h-3.5 w-3.5" /> Copy
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await cortexApi.postBlackboard({
+                        author_organ: 'owner',
+                        kind: 'observation',
+                        topic: selectedMemory.category,
+                        content: selectedMemory.content.slice(0, 400),
+                      })
+                      onToast('Posted memory to Shared Blackboard')
+                    } catch (err) {
+                      onToast(`Blackboard error: ${(err as Error).message}`)
+                    }
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg bg-cyan-900/50 px-3 py-1.5 text-xs text-cyan-200 hover:bg-cyan-800/60"
+                >
+                  <Send className="h-3.5 w-3.5" /> Send to Blackboard
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await cortexApi.forgetMemory(selectedMemory.id)
+                    setSelectedMemory(null)
+                    onToast('Memory forgotten')
+                    void load()
+                  } catch (err) {
+                    onToast(`Delete error: ${(err as Error).message}`)
+                  }
+                }}
+                className="flex items-center gap-1.5 rounded-lg bg-rose-900/60 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-800"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Forget
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

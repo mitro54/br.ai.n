@@ -223,7 +223,21 @@ def parse_gguf_metadata(model_path: str | Path, extra_args: list[str] | None = N
         else:
             gpu_bytes += t_bytes
 
-    total_disk_bytes = sum(s.stat().st_size for s in shards)
+    # Account for optional multimodal projector (`--mmproj`) on CPU vs GPU
+    mmproj_bytes = 0
+    mmproj_on_cpu = "--no-mmproj-offload" in args
+    for idx, tok in enumerate(args):
+        if tok == "--mmproj" and idx + 1 < len(args):
+            mp = Path(os.path.expanduser(args[idx + 1]))
+            if mp.is_file():
+                mmproj_bytes = mp.stat().st_size
+                if mmproj_on_cpu:
+                    cpu_bytes += mmproj_bytes
+                else:
+                    gpu_bytes += mmproj_bytes
+            break
+
+    total_disk_bytes = sum(s.stat().st_size for s in shards) + mmproj_bytes
     arch = str(kv.get("general.architecture", "llama"))
     block_count = int(kv.get(f"{arch}.block_count", 32))
     context_length = int(kv.get(f"{arch}.context_length", 131072))
@@ -244,16 +258,11 @@ def parse_gguf_metadata(model_path: str | Path, extra_args: list[str] | None = N
         full_attention_layers = block_count
         recurrent_layer_count = 0
 
-    # Sparse attention indexer keys (if present, e.g. Qwen4 / DeepSeek MLA)
-    indexer_heads = int(kv.get(f"{arch}.attention.indexer.head_count", 0))
-    indexer_key_len = int(kv.get(f"{arch}.attention.indexer.key_length", 0))
-    indexer_elems_per_layer = indexer_heads * indexer_key_len
-
     # MTP speculative draft adds a lightweight extra draft KV context when enabled
     uses_mtp = "--spec-type" in args and "draft-mtp" in args
     effective_kv_layers = full_attention_layers + (1 if uses_mtp else 0)
 
-    kv_elems_per_token_per_layer = (head_count_kv * key_length) + (head_count_kv * value_length) + (indexer_elems_per_layer // 2)
+    kv_elems_per_token_per_layer = (head_count_kv * key_length) + (head_count_kv * value_length)
     kv_mib_per_1k: dict[str, float] = {}
     for q_name, bpe in KV_BYTES_PER_ELEMENT.items():
         bytes_per_1k = 1024 * effective_kv_layers * kv_elems_per_token_per_layer * bpe
@@ -265,6 +274,8 @@ def parse_gguf_metadata(model_path: str | Path, extra_args: list[str] | None = N
         "disk_size_mb": round(total_disk_bytes / (1024 * 1024)),
         "gpu_weights_mb": round(gpu_bytes / (1024 * 1024)),
         "cpu_offloaded_mb": round(cpu_bytes / (1024 * 1024)),
+        "mmproj_mb": round(mmproj_bytes / (1024 * 1024)),
+        "mmproj_on_cpu": mmproj_on_cpu,
         "block_count": block_count,
         "full_attention_layers": full_attention_layers,
         "recurrent_layers": recurrent_layer_count,
@@ -293,8 +304,9 @@ def recommend_context_budgets(
     gguf_info: dict[str, Any],
     vram_total_mb: int,
     gui_overhead_mb: int = 1600,
-    comfy_idle_mb: int = 386,
+    comfy_idle_mb: int = 0,
     safety_margin_mb: int = 450,
+    live_vram_used_mb: int | None = None,
 ) -> dict[str, Any]:
     """Compute recommended `ctx_size` for Desktop GUI vs Headless modes across KV quants."""
     # Fixed non-KV VRAM overhead calibrated on RTX 4090 / llama.cpp CUDA:
@@ -322,7 +334,12 @@ def recommend_context_budgets(
         }
 
     headless_usable = max(0, vram_total_mb - driver_reserve_mb - comfy_idle_mb)
-    desktop_usable = max(0, headless_usable - gui_overhead_mb)
+    # When idle desktop VRAM is directly measured (no LLM currently loaded), use the real measured desktop footprint
+    # instead of double-counting driver_reserve + fixed gui_overhead_mb.
+    if live_vram_used_mb is not None and 0 < live_vram_used_mb < 4096:
+        desktop_usable = max(0, vram_total_mb - max(live_vram_used_mb, 600) - comfy_idle_mb)
+    else:
+        desktop_usable = max(0, headless_usable - gui_overhead_mb)
 
     return {
         "headless": _for_budget(headless_usable),
@@ -338,6 +355,7 @@ async def scan_hardware_and_models() -> dict[str, Any]:
     ram_info = read_system_ram_mb()
 
     vram_total_mb = gpu_info["vram_total_mb"] if gpu_info else 0
+    live_vram_used_mb = int(gpu_info["vram_used_mb"]) if gpu_info and "vram_used_mb" in gpu_info else None
     gui_overhead = cfg.hardware.gui_vram_overhead_mb
     safety_margin = cfg.hardware.vram_safety_margin_mb
 
@@ -366,6 +384,7 @@ async def scan_hardware_and_models() -> dict[str, Any]:
                     vram_total_mb=vram_total_mb,
                     gui_overhead_mb=gui_overhead,
                     safety_margin_mb=safety_margin,
+                    live_vram_used_mb=live_vram_used_mb,
                 )
         except (OSError, ValueError) as e:
             entry["error"] = str(e)
@@ -387,6 +406,7 @@ async def scan_hardware_and_models() -> dict[str, Any]:
                     vram_total_mb=vram_total_mb,
                     gui_overhead_mb=gui_overhead,
                     safety_margin_mb=safety_margin,
+                    live_vram_used_mb=live_vram_used_mb,
                 )
         except (OSError, ValueError) as e:
             entry["error"] = str(e)

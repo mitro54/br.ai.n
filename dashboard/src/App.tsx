@@ -1,7 +1,8 @@
-import { BookOpen, Cpu, Hammer, ShieldCheck, Sliders, Sparkles } from 'lucide-react'
+import { BookOpen, Cpu, Hammer, HelpCircle, ShieldCheck, Sliders, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { cortexApi } from './api/client'
 import { BuildCenter } from './components/BuildCenter'
+import { DashboardGuideModal } from './components/DashboardGuideModal'
 import { KnowledgeBase } from './components/KnowledgeBase'
 import { OrgansHub } from './components/OrgansHub'
 import { PermissionsBoard } from './components/PermissionsBoard'
@@ -26,6 +27,7 @@ export default function App() {
   const [status, setStatus] = useState<NodeStatusResponse | null>(null)
   const [pendingApprovals, setPendingApprovals] = useState<number>(0)
   const [toast, setToast] = useState<string | null>(null)
+  const [showGuide, setShowGuide] = useState(false)
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -80,6 +82,14 @@ export default function App() {
               )}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setShowGuide(true)}
+            className="col-span-2 flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs font-medium text-cyan-300 transition hover:bg-cyan-500/20 sm:col-span-1 sm:ml-auto sm:min-h-0"
+          >
+            <HelpCircle className="h-4 w-4 shrink-0" />
+            <span>Guide &amp; Docs</span>
+          </button>
         </nav>
 
         {tab === 'routing' && <RoutingMatrix onToast={showToast} />}
@@ -91,6 +101,8 @@ export default function App() {
         {tab === 'kb' && <KnowledgeBase onToast={showToast} />}
         {tab === 'settings' && <SettingsHardware onToast={showToast} />}
       </main>
+
+      {showGuide && <DashboardGuideModal onClose={() => setShowGuide(false)} />}
 
       {toast && (
         <div className="fixed inset-x-3 bottom-3 z-50 break-words rounded-lg border border-cyan-500/40 bg-slate-900/95 px-4 py-2.5 text-xs text-cyan-200 shadow-lg backdrop-blur sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-md">

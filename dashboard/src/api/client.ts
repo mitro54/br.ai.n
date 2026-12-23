@@ -153,6 +153,11 @@ export const cortexApi = {
   },
   putKBEntry: (body: Record<string, unknown>) =>
     apiJson<KBEntry>('/api/v1/control/kb/entries', { method: 'POST', body: JSON.stringify(body) }),
+  deleteKBEntry: (namespace: string, kind: string, id: string) =>
+    apiJson<{ ok: boolean; deleted: string }>(
+      `/api/v1/control/kb/entries/${encodeURIComponent(namespace)}/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
   ingestKBUrl: (url: string, namespace = 'web') =>
     apiJson<KBEntry>('/api/v1/control/kb/ingest/url', {
       method: 'POST',

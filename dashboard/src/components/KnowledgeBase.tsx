@@ -1,4 +1,4 @@
-import { BookOpen, Brain, FolderInput, GitMerge, Globe, Plus, Search } from 'lucide-react'
+import { BookOpen, Brain, Copy, Edit3, FolderInput, GitMerge, Globe, Plus, Save, Search, Send, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { cortexApi } from '../api/client'
 import type { KBEntry, KBMergeResult } from '../types/cortex'
@@ -16,6 +16,10 @@ export function KnowledgeBase({ onToast }: Props) {
   const [namespaces, setNamespaces] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [filterNs, setFilterNs] = useState('')
+  const [selectedEntry, setSelectedEntry] = useState<KBEntry | null>(null)
+  const [editingEntry, setEditingEntry] = useState(false)
+  const [editTitle, setEditTitle] = useState('')
+  const [editContent, setEditContent] = useState('')
 
   // Create entry form
   const [title, setTitle] = useState('')
@@ -493,18 +497,181 @@ export function KnowledgeBase({ onToast }: Props) {
         <div className="space-y-2.5">
           {entries.length === 0 && <p className="text-xs text-slate-500">No entries match your query yet.</p>}
           {entries.map((e) => (
-            <div key={`${e.namespace}/${e.kind}/${e.id}`} className="min-w-0 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <span className="min-w-0 break-words text-sm font-medium text-white">{e.title}</span>
-                <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+            <button
+              type="button"
+              key={`${e.namespace}/${e.kind}/${e.id}`}
+              onClick={() => {
+                setSelectedEntry(e)
+                setEditingEntry(false)
+                setEditTitle(e.title)
+                setEditContent(e.content)
+              }}
+              className="block w-full min-w-0 rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-left transition hover:border-cyan-500/50 hover:bg-slate-900/80"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-white" title={e.title}>
+                  {e.title}
+                </span>
+                <span className="shrink-0 whitespace-nowrap rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
                   {e.namespace}/{e.kind}
                 </span>
               </div>
-              <p className="mt-1 break-words text-xs text-slate-400">{e.summary}</p>
-            </div>
+              <p className="mt-1 line-clamp-2 break-words text-xs text-slate-400">{e.summary}</p>
+            </button>
           ))}
         </div>
       </section>
+        </div>
+      )}
+
+      {selectedEntry && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm sm:p-6"
+          onClick={() => setSelectedEntry(null)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-5 py-4">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded bg-cyan-500/15 px-2 py-0.5 font-mono text-[11px] text-cyan-300">
+                    {selectedEntry.namespace}/{selectedEntry.kind}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-400">id: {selectedEntry.id}</span>
+                  {selectedEntry.source && (
+                    <span className="truncate font-mono text-[11px] text-slate-500">src: {selectedEntry.source}</span>
+                  )}
+                </div>
+                {editingEntry ? (
+                  <input
+                    value={editTitle}
+                    onChange={(ev) => setEditTitle(ev.target.value)}
+                    className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm font-semibold text-white"
+                  />
+                ) : (
+                  <h3 className="mt-1.5 break-words text-base font-semibold text-white">{selectedEntry.title}</h3>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedEntry(null)}
+                className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                aria-label="Close modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              {selectedEntry.tags && selectedEntry.tags.length > 0 && (
+                <div className="mb-3 flex flex-wrap gap-1.5">
+                  {selectedEntry.tags.map((t) => (
+                    <span key={t} className="rounded bg-slate-800 px-2 py-0.5 text-[10px] text-cyan-300">
+                      #{t}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {editingEntry ? (
+                <textarea
+                  value={editContent}
+                  onChange={(ev) => setEditContent(ev.target.value)}
+                  rows={12}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100"
+                />
+              ) : (
+                <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-slate-950 p-3.5 font-mono text-xs leading-relaxed text-slate-200">
+                  {selectedEntry.content}
+                </pre>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(selectedEntry.content)
+                    onToast('Copied entry content to clipboard')
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                >
+                  <Copy className="h-3.5 w-3.5" /> Copy
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await cortexApi.postBlackboard({
+                        author_organ: 'owner',
+                        kind: 'observation',
+                        topic: selectedEntry.namespace || 'kb',
+                        content: `${selectedEntry.title}: ${selectedEntry.summary || selectedEntry.content.slice(0, 240)}`,
+                      })
+                      onToast('Posted summary to Shared Blackboard')
+                    } catch (err) {
+                      onToast(`Blackboard error: ${(err as Error).message}`)
+                    }
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg bg-cyan-900/50 px-3 py-1.5 text-xs text-cyan-200 hover:bg-cyan-800/60"
+                >
+                  <Send className="h-3.5 w-3.5" /> Send to Blackboard
+                </button>
+                {editingEntry ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const updated = await cortexApi.putKBEntry({
+                          id: selectedEntry.id,
+                          namespace: selectedEntry.namespace,
+                          kind: selectedEntry.kind,
+                          title: editTitle.trim() || selectedEntry.title,
+                          content: editContent,
+                          tags: selectedEntry.tags,
+                        })
+                        setSelectedEntry(updated)
+                        setEditingEntry(false)
+                        onToast('KB entry updated')
+                        void load()
+                      } catch (err) {
+                        onToast(`Save error: ${(err as Error).message}`)
+                      }
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+                  >
+                    <Save className="h-3.5 w-3.5" /> Save Changes
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEditingEntry(true)}
+                    className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" /> Edit
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await cortexApi.deleteKBEntry(selectedEntry.namespace, selectedEntry.kind, selectedEntry.id)
+                    setSelectedEntry(null)
+                    onToast('KB entry deleted')
+                    void load()
+                  } catch (err) {
+                    onToast(`Delete error: ${(err as Error).message}`)
+                  }
+                }}
+                className="flex items-center gap-1.5 rounded-lg bg-rose-900/60 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-800"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Delete
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
