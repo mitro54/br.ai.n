@@ -24,30 +24,16 @@ REFERENCE_MODEL_BASELINES: list[dict[str, str]] = [
     {
         "model": "Qwen4-35B (llama.cpp)",
         "size": "35B MoE (IQ4_XS)",
-        "speed": "~210 tok/s (RTX 4090)",
-        "suite_score": "10/12 Out-of-Box · 4/4 Live Dialog",
-        "role": "Recommended Primary (fast daily chat, tools & multilingual)",
-    },
-    {
-        "model": "qwen3.8opt:latest (Ollama)",
-        "size": "27B-32B class",
-        "speed": "~80 tok/s (RTX 4090)",
-        "suite_score": "12/12 Out-of-Box · 3/4 Live Dialog",
-        "role": "Recommended Deep Coding (slower, excels at multi-constraint code)",
+        "speed": "200.3 tok/s (9.4s, RTX 4090)",
+        "suite_score": "4/5 (recommended)",
+        "role": "Fast daily chat, tools & multilingual primary",
     },
     {
         "model": "qwen3.8:27b (Ollama)",
         "size": "27B dense",
-        "speed": "~60-85 tok/s (RTX 4090)",
-        "suite_score": "4-5/5 Readiness",
-        "role": "Strong Local Generalist / Coding Primary (18-24 GB VRAM)",
-    },
-    {
-        "model": "qwen2.5:1.5b (Ollama)",
-        "size": "1.5B",
-        "speed": "~300+ tok/s",
-        "suite_score": "0-1/5 Readiness (fails security)",
-        "role": "Router / Triage Classifier ONLY (never use as Primary)",
+        "speed": "72.2 tok/s (43.6s, RTX 4090)",
+        "suite_score": "5/5 (recommended)",
+        "role": "Thorough local generalist & coding primary",
     },
 ]
 

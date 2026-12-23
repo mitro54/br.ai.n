@@ -518,7 +518,7 @@ def test_blackboard_proxy_and_model_readiness_benchmark() -> None:
         assert res["score"] == 5
         assert res["max_score"] == 5
         assert res["verdict"] == "recommended"
-        assert len(res["reference_baselines"]) >= 3
+        assert len(res["reference_baselines"]) >= 2
 
     asyncio.run(_run())
 
